@@ -202,20 +202,6 @@ const productSchema = new mongoose.Schema(
 // Add the normalizedName unique index only after migration:
 // productSchema.index({ normalizedName: 1 }, { unique: true });
 
-console.log(
-  "NORMALIZED NAME PATH:",
-  productSchema.path("normalizedName")
-);
-
-console.log(
-  "CUSTOM FIELDS PATH:",
-  productSchema.path("customFields")
-);
-
-console.log(
-  "SPECIFICATIONS PATH:",
-  productSchema.path("specifications")
-);
 
 // ==========================================
 // MODEL

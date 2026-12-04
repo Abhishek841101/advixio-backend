@@ -1,12 +1,44 @@
 import mongoose from "mongoose";
 
+const faqSchema = new mongoose.Schema(
+  {
+    question: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    answer: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    isVisible: {
+      type: Boolean,
+      default: true,
+    },
+    sortOrder: {
+      type: Number,
+      default: 0,
+    },
+  },
+  { timestamps: true }
+);
+
 const categorySchema = new mongoose.Schema(
   {
+    // Basic information
     name: {
       type: String,
       required: true,
       trim: true,
       unique: true,
+    },
+
+    parentCategory: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Category",
+      default: null,
+      index: true,
     },
 
     slug: {
@@ -18,15 +50,53 @@ const categorySchema = new mongoose.Schema(
       index: true,
     },
 
-    description: {
+    // SEO information
+    h1Heading: {
       type: String,
-      required: true,
+      default: "",
       trim: true,
     },
 
+    metaTitle: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+
+    metaDescription: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+
+    // Page content
+    description: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+
+    shortDescription: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+
+    longDescription: {
+      type: String,
+      default: "",
+    },
+
+    // Banner
     image: {
       type: String,
       default: "",
+    },
+
+    imageAlt: {
+      type: String,
+      default: "",
+      trim: true,
     },
 
     icon: {
@@ -34,6 +104,13 @@ const categorySchema = new mongoose.Schema(
       default: "",
     },
 
+    // FAQs
+    faqs: {
+      type: [faqSchema],
+      default: [],
+    },
+
+    // Status and ordering
     isActive: {
       type: Boolean,
       default: true,
@@ -43,6 +120,12 @@ const categorySchema = new mongoose.Schema(
     sortOrder: {
       type: Number,
       default: 0,
+    },
+
+    // Identifies admin-created categories
+    createdByAdmin: {
+      type: Boolean,
+      default: false,
     },
   },
   {

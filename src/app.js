@@ -2,7 +2,10 @@ import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import morgan from "morgan";
+
 import adminRoutes from "./routes/adminRoutes.js";
+import adminCategoryRoutes from "./routes/adminCategoryRoutes.js";
+
 import authRoutes from "./routes/authRoutes.js";
 import productRoutes from "./routes/productRoutes.js";
 import categoryRoutes from "./routes/categoryRoutes.js";
@@ -25,18 +28,35 @@ app.use(express.json());
 
 app.use(morgan("dev"));
 
+// ==========================================
+// HEALTH CHECK
+// ==========================================
+
 app.get("/api/health", (req, res) => {
   res.status(200).json({
     success: true,
     message: "Advixio API is running",
   });
 });
+
+// ==========================================
+// ADMIN ROUTES
+// ==========================================
+
 app.use("/api/admin", adminRoutes);
-// Category API
+
+// Category Management (Protected)
+app.use("/api/admin/categories", adminCategoryRoutes);
+
+// ==========================================
+// PUBLIC ROUTES
+// ==========================================
+
 app.use("/api/categories", categoryRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/api/products", productRoutes);
 app.use("/api/suppliers", supplierRoutes);
 app.use("/api/blogs", blogRoutes);
 app.use("/api/enquiries", enquiryRoutes);
+
 export default app;
