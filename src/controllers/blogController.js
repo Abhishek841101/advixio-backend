@@ -545,3 +545,338 @@ export const getBlogById = async (req, res) => {
     });
   }
 };
+
+// ======================================================
+// UPDATE EXISTING BLOG
+// ======================================================
+
+export const updateBlog = async (req, res) => {
+  log("========== UPDATE BLOG START ==========");
+
+  try {
+    const { id } = req.params;
+
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid blog ID.",
+      });
+    }
+
+    const blog = await Blog.findById(id);
+
+    if (!blog) {
+      return res.status(404).json({
+        success: false,
+        message: "Blog not found.",
+      });
+    }
+
+    const {
+      title,
+      slug,
+      excerpt,
+      content,
+      category,
+      author,
+      tags,
+      seo,
+      metaTitle,
+      metaDescription,
+      keywords,
+      coverImageAlt,
+      existingImages,
+      removeCoverImage,
+      removeVideo,
+    } = req.body || {};
+
+    const cleanTitle =
+      title !== undefined ? normalizeString(title) : blog.title;
+
+    const cleanContent =
+      content !== undefined ? normalizeString(content) : blog.content;
+
+    const cleanCategory =
+      category !== undefined ? normalizeString(category) : blog.category;
+
+    if (!cleanTitle || !cleanContent || !cleanCategory) {
+      return res.status(400).json({
+        success: false,
+        message: "Title, content and category are required.",
+      });
+    }
+
+    if (cleanTitle.length > 200 || cleanCategory.length > 100) {
+      return res.status(400).json({
+        success: false,
+        message: "Title or category exceeds the allowed length.",
+      });
+    }
+
+    if (cleanContent.length > 200000) {
+      return res.status(400).json({
+        success: false,
+        message: "Blog content is too long.",
+      });
+    }
+
+    const cleanExcerpt =
+      excerpt !== undefined ? normalizeString(excerpt) : blog.excerpt;
+
+    if (cleanExcerpt.length > 500) {
+      return res.status(400).json({
+        success: false,
+        message: "Excerpt cannot exceed 500 characters.",
+      });
+    }
+
+    const generatedSlug = makeSlug(
+      slug !== undefined ? slug : cleanTitle
+    );
+
+    if (!generatedSlug) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid blog slug.",
+      });
+    }
+
+    const duplicateSlug = await Blog.findOne({
+      slug: generatedSlug,
+      _id: { $ne: id },
+    }).select("_id");
+
+    if (duplicateSlug) {
+      return res.status(409).json({
+        success: false,
+        message: "A blog with this slug already exists.",
+      });
+    }
+
+    // Parse existing images sent by frontend.
+    let retainedImages = blog.images || [];
+
+    if (existingImages !== undefined) {
+      let parsedImages = existingImages;
+
+      if (typeof existingImages === "string") {
+        try {
+          parsedImages = JSON.parse(existingImages);
+        } catch {
+          return res.status(400).json({
+            success: false,
+            message: "Invalid existing images data.",
+          });
+        }
+      }
+
+      if (!Array.isArray(parsedImages)) {
+        return res.status(400).json({
+          success: false,
+          message: "Existing images must be an array.",
+        });
+      }
+
+      const allowedIds = new Set(
+        (blog.images || []).map((image) => image.publicId)
+      );
+
+      retainedImages = parsedImages
+        .filter((image) =>
+          image &&
+          typeof image.publicId === "string" &&
+          allowedIds.has(image.publicId)
+        )
+        .map((image) => {
+          const original = (blog.images || []).find(
+            (item) => item.publicId === image.publicId
+          );
+
+          return {
+            url: original.url,
+            publicId: original.publicId,
+            alt: normalizeString(image.alt),
+          };
+        });
+    }
+
+    const uploadedImages = getUploadedImages(req);
+
+    if (retainedImages.length + uploadedImages.length > 10) {
+      return res.status(400).json({
+        success: false,
+        message: "A blog can contain a maximum of 10 images.",
+      });
+    }
+
+    const newImages = uploadedImages.map((file) => ({
+      url: getCloudinaryUrl(file),
+      publicId: getCloudinaryPublicId(file),
+      alt: "",
+    }));
+
+    if (newImages.some((image) => !image.url)) {
+      return res.status(400).json({
+        success: false,
+        message: "An uploaded image is missing its Cloudinary URL.",
+      });
+    }
+
+    // Update cover image only when a new one is uploaded.
+    const uploadedCover = getUploadedCover(req);
+
+    let coverData = blog.coverImage?.toObject
+      ? blog.coverImage.toObject()
+      : { ...(blog.coverImage || {}) };
+
+    if (String(removeCoverImage) === "true") {
+      coverData = { url: "", publicId: "" };
+    }
+
+    if (uploadedCover) {
+      const coverUrl = getCloudinaryUrl(uploadedCover);
+
+      if (!coverUrl) {
+        return res.status(400).json({
+          success: false,
+          message: "Cover image upload URL is missing.",
+        });
+      }
+
+      coverData = {
+        url: coverUrl,
+        publicId: getCloudinaryPublicId(uploadedCover),
+      };
+    }
+
+    // Update video only when replaced or explicitly removed.
+    const uploadedVideo = getUploadedVideo(req);
+
+    let videoData = blog.video?.toObject
+      ? blog.video.toObject()
+      : { ...(blog.video || {}) };
+
+    if (String(removeVideo) === "true") {
+      videoData = {
+        url: "",
+        publicId: "",
+        duration: 0,
+        format: "",
+      };
+    }
+
+    if (uploadedVideo) {
+      const videoUrl = getCloudinaryUrl(uploadedVideo);
+
+      if (!videoUrl) {
+        return res.status(400).json({
+          success: false,
+          message: "Video upload URL is missing.",
+        });
+      }
+
+      videoData = {
+        url: videoUrl,
+        publicId: getCloudinaryPublicId(uploadedVideo),
+        duration: 0,
+        format: uploadedVideo.format || "",
+      };
+    }
+
+    // SEO
+    const seoInput = parseObject(seo);
+
+    const cleanKeywords =
+      keywords !== undefined || seoInput.keywords !== undefined
+        ? parseArray(seoInput.keywords ?? keywords)
+        : blog.seo?.keywords || [];
+
+    const finalMetaTitle =
+      normalizeString(
+        seoInput.metaTitle ?? metaTitle ?? blog.seo?.metaTitle
+      );
+
+    const finalMetaDescription =
+      normalizeString(
+        seoInput.metaDescription ??
+        metaDescription ??
+        blog.seo?.metaDescription
+      );
+
+    if (finalMetaTitle.length > 200) {
+      return res.status(400).json({
+        success: false,
+        message: "SEO meta title cannot exceed 200 characters.",
+      });
+    }
+
+    if (finalMetaDescription.length > 320) {
+      return res.status(400).json({
+        success: false,
+        message: "SEO meta description cannot exceed 320 characters.",
+      });
+    }
+
+    // Update document
+    blog.title = cleanTitle;
+    blog.slug = generatedSlug;
+    blog.excerpt = cleanExcerpt;
+    blog.content = cleanContent;
+    blog.category = cleanCategory;
+
+    if (tags !== undefined) {
+      blog.tags = parseArray(tags);
+    }
+
+    if (author !== undefined) {
+      blog.author = normalizeString(author) || "Advixio Team";
+    }
+
+    blog.images = [...retainedImages, ...newImages];
+    blog.coverImage = coverData;
+    blog.video = videoData;
+
+    blog.seo = {
+      metaTitle: finalMetaTitle,
+      metaDescription: finalMetaDescription,
+      keywords: cleanKeywords,
+    };
+
+    // Keep publication status and original published date.
+    await blog.save();
+
+    log("Blog updated successfully:", blog._id.toString());
+
+    return res.status(200).json({
+      success: true,
+      message: "Blog updated successfully.",
+      data: blog,
+    });
+
+  } catch (error) {
+    logError("UPDATE BLOG FAILED", error);
+
+    if (error?.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: "A blog with this slug already exists.",
+      });
+    }
+
+    if (error instanceof mongoose.Error.ValidationError) {
+      return res.status(400).json({
+        success: false,
+        message: "Blog validation failed.",
+        errors: Object.values(error.errors).map(
+          (item) => item.message
+        ),
+      });
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to update blog.",
+      error: error.message,
+    });
+  }
+};
