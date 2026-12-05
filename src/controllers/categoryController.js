@@ -2,11 +2,6 @@ import mongoose from "mongoose";
 import Category from "../models/Category.js";
 import Product from "../models/Product.js";
 
-import {
-  isHardcodedCategory,
-  normalizeCategoryName,
-} from "../config/hardcodedCategories.js";
-
 // ==========================================
 // COMMON HELPERS
 // ==========================================
@@ -30,17 +25,17 @@ const normalizeQuestion = (question = "") =>
     .trim()
     .toLowerCase();
 
+const normalizeCategoryName = (name = "") =>
+  name.toString().trim().replace(/\s+/g, " ").toLowerCase();
+
 const isDuplicateName = async (name, excludeId = null) => {
   const normalized = normalizeCategoryName(name);
-
-  if (isHardcodedCategory(name)) {
-    return true;
-  }
+  const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
   const existing = await Category.findOne({
-    name: { $regex: new RegExp(`^${normalized.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") },
+    name: { $regex: new RegExp(`^${escaped}$`, "i") },
     ...(excludeId ? { _id: { $ne: excludeId } } : {}),
-  });
+  }).select("_id");
 
   return Boolean(existing);
 };
@@ -204,9 +199,8 @@ export const getAdminCategories = async (req, res) => {
       parentId,
     } = req.query;
 
-    const filter = {
-      createdByAdmin: true,
-    };
+    // Admin management includes seeded, legacy, and admin-created categories.
+    const filter = {};
 
     if (search.trim()) {
       filter.$or = [
@@ -356,10 +350,8 @@ export const getAdminCategoryById = async (req, res) => {
       });
     }
 
-    const category = await Category.findOne({
-      _id: id,
-      createdByAdmin: true,
-    }).populate("parentCategory", "name slug");
+    const category = await Category.findById(id)
+      .populate("parentCategory", "name slug");
 
     if (!category) {
       return res.status(404).json({
@@ -420,7 +412,7 @@ export const createCategory = async (req, res) => {
       });
     }
 
-    // Check hardcoded and database duplicates
+    // Check database duplicates
     if (await isDuplicateName(name)) {
       return res.status(409).json({
         success: false,
@@ -526,10 +518,7 @@ export const updateCategory = async (req, res) => {
       });
     }
 
-    const category = await Category.findOne({
-      _id: id,
-      createdByAdmin: true,
-    });
+    const category = await Category.findById(id);
 
     if (!category) {
       return res.status(404).json({
@@ -648,7 +637,6 @@ export const updateCategory = async (req, res) => {
     });
   }
 };
-
 // ==========================================
 // 7. ADMIN: DELETE CATEGORY
 // ==========================================
@@ -665,10 +653,7 @@ export const deleteCategory = async (req, res) => {
       });
     }
 
-    const category = await Category.findOne({
-      _id: id,
-      createdByAdmin: true,
-    });
+    const category = await Category.findById(id);
 
     if (!category) {
       return res.status(404).json({
@@ -773,7 +758,7 @@ export const updateCategoryStatus = async (req, res) => {
     }
 
     const category = await Category.findOneAndUpdate(
-      { _id: id, createdByAdmin: true },
+      { _id: id },
       { $set: { isActive } },
       { new: true, runValidators: true }
     );
@@ -842,10 +827,7 @@ export const addCategoryFAQ = async (req, res) => {
       });
     }
 
-    const category = await Category.findOne({
-      _id: id,
-      createdByAdmin: true,
-    });
+    const category = await Category.findById(id);
 
     if (!category) {
       return res.status(404).json({
@@ -887,10 +869,7 @@ export const updateCategoryFAQ = async (req, res) => {
     const { id, faqId } = req.params;
     const { question, answer, isVisible } = req.body;
 
-    const category = await Category.findOne({
-      _id: id,
-      createdByAdmin: true,
-    });
+    const category = await Category.findById(id);
 
     if (!category) {
       return res.status(404).json({
@@ -967,10 +946,7 @@ export const deleteCategoryFAQ = async (req, res) => {
   try {
     const { id, faqId } = req.params;
 
-    const category = await Category.findOne({
-      _id: id,
-      createdByAdmin: true,
-    });
+    const category = await Category.findById(id);
 
     if (!category) {
       return res.status(404).json({
@@ -1023,10 +999,7 @@ export const updateCategoryFAQOrder = async (req, res) => {
       });
     }
 
-    const category = await Category.findOne({
-      _id: id,
-      createdByAdmin: true,
-    });
+    const category = await Category.findById(id);
 
     if (!category) {
       return res.status(404).json({
