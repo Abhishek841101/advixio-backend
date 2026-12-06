@@ -1579,9 +1579,9 @@ export const getProductsByCategorySlug =
             "name slug"
           )
           .sort({
-            createdAt: -1,
-          })
-          .limit(50);
+            createdAt: 1,
+            _id: 1,
+          });
 
       return res.status(200).json({
 
