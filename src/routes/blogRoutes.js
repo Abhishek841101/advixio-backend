@@ -40,6 +40,7 @@ const handleBlogUpload = (req, res, next) => {
 // ADMIN PROTECTED ROUTES
 router.post("/", adminMiddleware, handleBlogUpload, createBlog);
 router.put("/:id", adminMiddleware, handleBlogUpload, updateBlog);
+router.get("/admin/:id", adminMiddleware, getBlogById);
 
 // PUBLIC ROUTES
 router.get("/", getPublishedBlogs);

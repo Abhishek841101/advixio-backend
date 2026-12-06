@@ -516,7 +516,7 @@ export const getBlogById = async (req, res) => {
 
     const blog = await Blog.findOne({
       _id: id,
-      status: "published",
+      ...(req.admin ? {} : { status: "published" }),
     });
 
     if (!blog) {
