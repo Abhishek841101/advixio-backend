@@ -788,8 +788,20 @@ export const getProducts = async (
 
   try {
 
-    const products =
-      await Product.find({
+    const requestedLimit =
+      Number.parseInt(
+        req.query.limit,
+        10
+      );
+
+    const limit =
+      Number.isFinite(requestedLimit) &&
+      requestedLimit > 0
+        ? Math.min(requestedLimit, 100)
+        : 0;
+
+    let query =
+      Product.find({
         status:
           "active",
       })
@@ -804,6 +816,13 @@ export const getProducts = async (
         .sort({
           createdAt: -1,
         });
+
+    if (limit) {
+      query = query.limit(limit);
+    }
+
+    const products =
+      await query;
 
     return res.status(200).json({
 
