@@ -168,9 +168,24 @@ export const getCategoryBySlug = async (req, res) => {
       });
     }
 
+    const data = category.toObject();
+
+    // Public page only exposes visible, complete FAQs in display order.
+    data.faqs = (data.faqs || [])
+      .filter(
+        (faq) =>
+          faq &&
+          faq.isVisible !== false &&
+          typeof faq.question === "string" &&
+          faq.question.trim() &&
+          typeof faq.answer === "string" &&
+          faq.answer.replace(/<[^>]*>/g, "").trim()
+      )
+      .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+
     res.status(200).json({
       success: true,
-      data: category,
+      data,
     });
   } catch (error) {
     console.error("Get category by slug error:", error);
