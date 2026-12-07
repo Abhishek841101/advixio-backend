@@ -17,6 +17,10 @@ import {
   updateAdminUser,
   updateAdminUserStatus,
 } from "../controllers/adminUserController.js";
+import {
+  getAdminSettings,
+  updateAdminSettings,
+} from "../controllers/settingController.js";
 
 import adminMiddleware from "../middleware/adminMiddleware.js";
 
@@ -55,4 +59,9 @@ router.patch(
   adminMiddleware,
   updateAdminProductStatus
 );
+
+// Site settings (WhatsApp / contact number)
+router.get("/settings", adminMiddleware, getAdminSettings);
+router.put("/settings", adminMiddleware, updateAdminSettings);
+
 export default router;

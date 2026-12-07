@@ -12,6 +12,7 @@ import categoryRoutes from "./routes/categoryRoutes.js";
 import blogRoutes from "./routes/blogRoutes.js";
 import supplierRoutes from "./routes/supplierRoutes.js";
 import enquiryRoutes from "./routes/enquiryRoutes.js";
+import settingsRoutes from "./routes/settingsRoutes.js";
 
 const app = express();
 
@@ -58,5 +59,6 @@ app.use("/api/products", productRoutes);
 app.use("/api/suppliers", supplierRoutes);
 app.use("/api/blogs", blogRoutes);
 app.use("/api/enquiries", enquiryRoutes);
+app.use("/api/settings", settingsRoutes);
 
 export default app;
