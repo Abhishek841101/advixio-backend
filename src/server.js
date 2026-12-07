@@ -5,6 +5,7 @@ dotenv.config();
 import app from "./app.js";
 import connectDB from "./config/db.js";
 import cloudinary from "./config/cloudinary.js";
+import { recoverBulkUploadJobs } from "./controllers/productController.js";
 
 const PORT = process.env.PORT || 5000;
 
@@ -17,7 +18,13 @@ const startServer = async () => {
     await connectDB();
 
     // ==========================================
-    // 2. CONNECT CLOUDINARY
+    // 2. RECOVER INTERRUPTED BULK UPLOAD JOBS
+    // ==========================================
+
+    await recoverBulkUploadJobs();
+
+    // ==========================================
+    // 3. CONNECT CLOUDINARY
     // ==========================================
 
     await cloudinary.api.ping();
@@ -25,7 +32,7 @@ const startServer = async () => {
     console.log("✅ Cloudinary connected");
 
     // ==========================================
-    // 3. START EXPRESS SERVER
+    // 4. START EXPRESS SERVER
     // ==========================================
 
     app.listen(PORT, "0.0.0.0", () => {

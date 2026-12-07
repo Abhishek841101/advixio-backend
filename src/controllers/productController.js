@@ -1,6 +1,8 @@
 import mongoose from "mongoose";
 import Product from "../models/Product.js";
 import Category from "../models/Category.js";
+import User from "../models/User.js";
+import BulkUploadJob from "../models/BulkUploadJob.js";
 import XLSX from "xlsx";
 import cloudinary from "../config/cloudinary.js";
 import streamifier from "streamifier";
@@ -1677,6 +1679,502 @@ const parseExcelPairs = (value, fieldName) => {
     });
 };
 
+const MAX_BULK_PRODUCTS = 500;
+const MAX_BULK_IMAGES = 3;
+
+// ==========================================
+// BULK IMAGE HELPERS
+// ==========================================
+
+// Collect image URLs from both the combined "Images" column
+// (comma / semicolon / newline separated) and the separate
+// "Image 1" ... "Image 3" columns. Deduped and capped.
+const collectImageUrls = (getValue) => {
+  const parts = [
+    getValue("Images"),
+    getValue("Image 1"),
+    getValue("Image 2"),
+    getValue("Image 3"),
+  ]
+    .filter(Boolean)
+    .flatMap((value) => String(value).split(/[,;\n\r]+/))
+    .map((url) => url.trim())
+    .filter(Boolean);
+
+  const unique = [];
+  const seen = new Set();
+
+  for (const url of parts) {
+    if (seen.has(url)) continue;
+
+    seen.add(url);
+    unique.push(url);
+
+    if (unique.length >= MAX_BULK_IMAGES) break;
+  }
+
+  return unique;
+};
+
+// Re-upload remote image URLs to our Cloudinary. Individual
+// failures are non-fatal: returns the successes + skipped list.
+const uploadImageUrlsToCloudinary = async (urls) => {
+  const uploaded = [];
+  const skippedImages = [];
+
+  const settled = await Promise.allSettled(
+    urls.map(async (url) => {
+      const result = await cloudinary.uploader.upload(url, {
+        folder: "advixio/products",
+        resource_type: "image",
+      });
+
+      if (!result?.secure_url) {
+        throw new Error("Cloudinary image upload failed");
+      }
+
+      return result.secure_url;
+    })
+  );
+
+  settled.forEach((outcome, index) => {
+    if (outcome.status === "fulfilled") {
+      uploaded.push(outcome.value);
+    } else {
+      skippedImages.push({
+        url: urls[index],
+        reason:
+          outcome.reason?.message || "Image upload failed",
+      });
+    }
+  });
+
+  return { uploaded, skippedImages };
+};
+
+// ==========================================
+// BULK ERROR REPORT
+// ==========================================
+
+const buildErrorReportBase64 = (results) => {
+  const issueRows = results
+    .filter(
+      (result) =>
+        result.status !== "created" ||
+        (Array.isArray(result.skippedImages) &&
+          result.skippedImages.length > 0)
+    )
+    .map((result) => ({
+      Row: result.row,
+      "Product Name": result.name || "",
+      Status: result.status,
+      Message: result.message || "",
+      "Skipped Images": (result.skippedImages || [])
+        .map((image) => image.url)
+        .join(", "),
+    }));
+
+  if (!issueRows.length) {
+    return null;
+  }
+
+  const worksheet =
+    XLSX.utils.json_to_sheet(issueRows);
+  const workbook = XLSX.utils.book_new();
+
+  XLSX.utils.book_append_sheet(
+    workbook,
+    worksheet,
+    "Errors"
+  );
+
+  return XLSX.write(workbook, {
+    type: "base64",
+    bookType: "xlsx",
+  });
+};
+
+// ==========================================
+// BULK UPLOAD QUEUE (one job at a time)
+// ==========================================
+
+const bulkJobQueue = [];
+let activeBulkJobId = null;
+
+const drainBulkUploadQueue = () => {
+  if (activeBulkJobId) return;
+
+  const nextJobId = bulkJobQueue.shift();
+
+  if (!nextJobId) return;
+
+  activeBulkJobId = nextJobId;
+
+  processBulkUploadJob(nextJobId)
+    .catch((error) => {
+      console.error("BULK JOB PROCESS ERROR:", error);
+    })
+    .finally(() => {
+      activeBulkJobId = null;
+      drainBulkUploadQueue();
+    });
+};
+
+const scheduleBulkUploadJob = (jobId) => {
+  bulkJobQueue.push(String(jobId));
+  drainBulkUploadQueue();
+};
+
+// ==========================================
+// PROCESS A SINGLE EXCEL ROW
+// ==========================================
+
+const processBulkUploadRow = async ({
+  getValue,
+  excelRowNumber,
+  uploadedNames,
+  seller,
+}) => {
+  const name = getValue("Product Name", "Name");
+  const category = getValue("Category");
+
+  if (!name) {
+    throw new Error("Product Name is required");
+  }
+
+  if (!category) {
+    throw new Error("Category is required");
+  }
+
+  const cleanName = name.replace(/\s+/g, " ");
+  const normalizedName = cleanName.toLowerCase();
+
+  // Duplicate within the same Excel file
+  if (uploadedNames.has(normalizedName)) {
+    return {
+      row: excelRowNumber,
+      name: cleanName,
+      status: "skipped",
+      message: "Duplicate product name in Excel file",
+    };
+  }
+
+  // Duplicate in existing database
+  const existingProduct = await Product.findOne({
+    normalizedName,
+  }).select("_id");
+
+  if (existingProduct) {
+    uploadedNames.add(normalizedName);
+
+    return {
+      row: excelRowNumber,
+      name: cleanName,
+      status: "skipped",
+      message: "Product name already exists",
+    };
+  }
+
+  const categoryExists = await resolveCategory(category);
+
+  if (!categoryExists) {
+    throw new Error("Invalid category");
+  }
+
+  // Price
+  const priceValue = getValue("Price");
+  let parsedPrice;
+
+  if (priceValue !== "") {
+    parsedPrice = Number(priceValue);
+
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      throw new Error("Invalid price");
+    }
+  }
+
+  // Specifications
+  const specifications = parseExcelPairs(
+    getValue("Specifications"),
+    "Specifications"
+  );
+
+  // Custom Fields
+  const customFields = parseExcelPairs(
+    getValue("Custom Fields"),
+    "Custom Fields"
+  );
+
+  // Slug
+  const baseSlug = createSlug(cleanName);
+
+  if (!baseSlug) {
+    throw new Error("Unable to generate product URL");
+  }
+
+  let slug = baseSlug;
+  let slugAttempt = 0;
+
+  while (await Product.exists({ slug })) {
+    slugAttempt++;
+    slug = `${baseSlug}-${Date.now()}-${slugAttempt}`;
+  }
+
+  // Images
+  const imageUrls = collectImageUrls(getValue);
+  let uploadedImages = [];
+  let skippedImages = [];
+
+  if (imageUrls.length) {
+    const imageResult =
+      await uploadImageUrlsToCloudinary(imageUrls);
+
+    uploadedImages = imageResult.uploaded;
+    skippedImages = imageResult.skippedImages;
+  }
+
+  const productData = {
+    name: cleanName,
+    normalizedName,
+    slug,
+
+    shortDescription: getValue("Short Description"),
+    description: getValue("Description"),
+
+    category: categoryExists._id,
+
+    subcategory: getValue("Subcategory"),
+    brand: getValue("Brand"),
+    model: getValue("Model"),
+
+    price: parsedPrice,
+
+    unit: getValue("Unit") || "Piece",
+
+    images: uploadedImages,
+
+    specifications,
+    customFields,
+
+    seller: seller._id,
+
+    companyName: seller.companyName || "",
+
+    location: {
+      city: seller.city || "",
+      state: seller.state || "",
+      country: "India",
+    },
+  };
+
+  const product = await Product.create(productData);
+
+  uploadedNames.add(normalizedName);
+
+  return {
+    row: excelRowNumber,
+    name: cleanName,
+    status: "created",
+    productId: product._id,
+    skippedImages: skippedImages.length
+      ? skippedImages
+      : undefined,
+  };
+};
+
+// ==========================================
+// BACKGROUND WORKER
+// ==========================================
+
+async function processBulkUploadJob(jobId) {
+  const job = await BulkUploadJob.findById(jobId);
+
+  if (!job) return;
+
+  if (
+    job.status === "completed" ||
+    job.status === "failed"
+  ) {
+    return;
+  }
+
+  try {
+    const seller = await User.findById(job.user);
+
+    if (!seller) {
+      job.status = "failed";
+      job.errorMessage = "Seller account not found";
+      job.completedAt = new Date();
+      await job.save();
+      return;
+    }
+
+    job.status = "processing";
+    job.startedAt = job.startedAt || new Date();
+    job.errorMessage = "";
+    await job.save();
+
+    const results = Array.isArray(job.results)
+      ? job.results
+      : [];
+
+    const processedRows = new Set(
+      results.map((result) => result.row)
+    );
+
+    const uploadedNames = new Set(
+      results
+        .filter(
+          (result) =>
+            result.status === "created" && result.name
+        )
+        .map((result) =>
+          String(result.name).toLowerCase()
+        )
+    );
+
+    let created = job.created || 0;
+    let skipped = job.skipped || 0;
+    let failed = job.failed || 0;
+    let processed = job.processed || 0;
+
+    const rows = Array.isArray(job.rows)
+      ? job.rows
+      : [];
+
+    for (let index = 0; index < rows.length; index++) {
+      const excelRowNumber = index + 2;
+
+      if (processedRows.has(excelRowNumber)) {
+        continue;
+      }
+
+      const row = rows[index] || {};
+
+      const getValue = (...keys) => {
+        for (const key of keys) {
+          const value =
+            row[normalizeExcelHeader(key)];
+
+          if (value !== undefined && value !== null) {
+            return String(value).trim();
+          }
+        }
+
+        return "";
+      };
+
+      let result;
+
+      try {
+        result = await processBulkUploadRow({
+          getValue,
+          excelRowNumber,
+          uploadedNames,
+          seller,
+        });
+      } catch (error) {
+        result = {
+          row: excelRowNumber,
+          name: getValue("Product Name", "Name"),
+          status: "failed",
+          message:
+            error.code === 11000
+              ? "Duplicate product name or URL"
+              : error.message ||
+                "Failed to create product",
+        };
+      }
+
+      processed++;
+
+      if (result.status === "created") {
+        created++;
+      } else if (result.status === "skipped") {
+        skipped++;
+      } else {
+        failed++;
+      }
+
+      results.push(result);
+
+      if (
+        processed % 10 === 0 ||
+        processed === rows.length
+      ) {
+        job.results = results;
+        job.processed = processed;
+        job.created = created;
+        job.skipped = skipped;
+        job.failed = failed;
+        job.markModified("results");
+        await job.save();
+      }
+    }
+
+    job.results = results;
+    job.processed = processed;
+    job.created = created;
+    job.skipped = skipped;
+    job.failed = failed;
+    job.status = "completed";
+    job.completedAt = new Date();
+    job.markModified("results");
+
+    const errorReportBase64 =
+      buildErrorReportBase64(results);
+
+    if (errorReportBase64) {
+      job.errorReportBase64 = errorReportBase64;
+      job.errorReportFilename =
+        "bulk-upload-report.xlsx";
+    }
+
+    await job.save();
+  } catch (error) {
+    console.error("BULK JOB FATAL ERROR:", error);
+
+    job.status = "failed";
+    job.errorMessage =
+      error.message || "Failed to process bulk upload";
+    job.completedAt = new Date();
+    await job.save();
+
+    throw error;
+  }
+}
+
+// ==========================================
+// RECOVER JOBS ON STARTUP
+// ==========================================
+
+export const recoverBulkUploadJobs = async () => {
+  try {
+    await BulkUploadJob.updateMany(
+      { status: { $in: ["queued", "processing"] } },
+      { $set: { status: "queued" } }
+    );
+
+    const jobs = await BulkUploadJob.find({
+      status: "queued",
+    }).select("_id");
+
+    jobs.forEach((job) => scheduleBulkUploadJob(job._id));
+
+    if (jobs.length) {
+      console.log(
+        `♻️  Requeued ${jobs.length} bulk upload job(s)`
+      );
+    }
+  } catch (error) {
+    console.error("BULK JOB RECOVERY ERROR:", error);
+  }
+};
+
+// ==========================================
+// START BULK UPLOAD (async)
+// ==========================================
+
 export const bulkUploadProducts = async (req, res) => {
   try {
     if (!req.user?._id) {
@@ -1713,11 +2211,21 @@ export const bulkUploadProducts = async (req, res) => {
       raw: false,
     });
 
-    const rows = rawRows.filter((row) =>
-      Object.values(row).some(
-        (value) => String(value).trim() !== ""
+    const rows = rawRows
+      .filter((row) =>
+        Object.values(row).some(
+          (value) => String(value).trim() !== ""
+        )
       )
-    );
+      .map((row) => {
+        const normalized = {};
+
+        Object.entries(row).forEach(([key, value]) => {
+          normalized[normalizeExcelHeader(key)] = value;
+        });
+
+        return normalized;
+      });
 
     if (!rows.length) {
       return res.status(400).json({
@@ -1726,192 +2234,30 @@ export const bulkUploadProducts = async (req, res) => {
       });
     }
 
-    if (rows.length > 500) {
+    if (rows.length > MAX_BULK_PRODUCTS) {
       return res.status(400).json({
         success: false,
-        message: "Maximum 500 products can be uploaded at once",
+        message: `Maximum ${MAX_BULK_PRODUCTS} products can be uploaded at once`,
       });
     }
 
-    const results = [];
-    const uploadedNames = new Set();
-
-    let createdCount = 0;
-    let failedCount = 0;
-
-    for (let index = 0; index < rows.length; index++) {
-      const excelRowNumber = index + 2;
-
-      try {
-        const row = {};
-
-        // Normalize Excel column names
-        Object.entries(rows[index]).forEach(([key, value]) => {
-          row[normalizeExcelHeader(key)] = value;
-        });
-
-        const getValue = (...keys) => {
-          for (const key of keys) {
-            const value = row[normalizeExcelHeader(key)];
-
-            if (value !== undefined && value !== null) {
-              return String(value).trim();
-            }
-          }
-
-          return "";
-        };
-
-        const name = getValue("Product Name", "Name");
-        const category = getValue("Category");
-
-        if (!name) {
-          throw new Error("Product Name is required");
-        }
-
-        if (!category) {
-          throw new Error("Category is required");
-        }
-
-        const cleanName = name.replace(/\s+/g, " ");
-        const normalizedName = cleanName.toLowerCase();
-
-        // Duplicate within the same Excel file
-        if (uploadedNames.has(normalizedName)) {
-          throw new Error("Duplicate product name in Excel file");
-        }
-
-        // Duplicate in existing database
-        const existingProduct = await Product.findOne({
-          normalizedName,
-        }).select("_id");
-
-        if (existingProduct) {
-          throw new Error("Product name already exists");
-        }
-
-        const categoryExists = await resolveCategory(category);
-
-        if (!categoryExists) {
-          throw new Error("Invalid category");
-        }
-
-        // Price
-        const priceValue = getValue("Price");
-        let parsedPrice;
-
-        if (priceValue !== "") {
-          parsedPrice = Number(priceValue);
-
-          if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
-            throw new Error("Invalid price");
-          }
-        }
-
-        // Specifications
-        const specifications = parseExcelPairs(
-          getValue("Specifications"),
-          "Specifications"
-        );
-
-        // Custom Fields
-        const customFields = parseExcelPairs(
-          getValue("Custom Fields"),
-          "Custom Fields"
-        );
-
-        // Slug
-        const baseSlug = createSlug(cleanName);
-
-        if (!baseSlug) {
-          throw new Error("Unable to generate product URL");
-        }
-
-        let slug = baseSlug;
-        let slugAttempt = 0;
-
-        while (await Product.exists({ slug })) {
-          slugAttempt++;
-          slug = `${baseSlug}-${Date.now()}-${slugAttempt}`;
-        }
-
-        const productData = {
-          name: cleanName,
-          normalizedName,
-          slug,
-
-          shortDescription: getValue("Short Description"),
-          description: getValue("Description"),
-
-          category: categoryExists._id,
-
-          subcategory: getValue("Subcategory"),
-          brand: getValue("Brand"),
-          model: getValue("Model"),
-
-          price: parsedPrice,
-
-          unit: getValue("Unit") || "Piece",
-
-          // Images are optional
-          images: [],
-
-          specifications,
-          customFields,
-
-          seller: req.user._id,
-
-          companyName: req.user.companyName || "",
-
-          location: {
-            city: req.user.city || "",
-            state: req.user.state || "",
-            country: "India",
-          },
-        };
-
-        const product = await Product.create(productData);
-
-        uploadedNames.add(normalizedName);
-        createdCount++;
-
-        results.push({
-          row: excelRowNumber,
-          name: cleanName,
-          success: true,
-          productId: product._id,
-        });
-
-      } catch (error) {
-        failedCount++;
-
-        results.push({
-          row: excelRowNumber,
-          name: String(
-            rows[index]["Product Name"] ||
-            rows[index]["Name"] ||
-            ""
-          ),
-          success: false,
-          message:
-            error.code === 11000
-              ? "Duplicate product name or URL"
-              : error.message || "Failed to create product",
-        });
-      }
-    }
-
-    return res.status(200).json({
-      success: true,
-      message: "Bulk product upload completed",
-      summary: {
-        total: rows.length,
-        created: createdCount,
-        failed: failedCount,
-      },
-      results,
+    const job = await BulkUploadJob.create({
+      user: req.user._id,
+      originalFilename: req.file.originalname || "",
+      status: "queued",
+      rows,
+      total: rows.length,
     });
 
+    scheduleBulkUploadJob(job._id);
+
+    return res.status(202).json({
+      success: true,
+      message: "Bulk product upload queued",
+      jobId: job._id,
+      status: "queued",
+      total: job.total,
+    });
   } catch (error) {
     console.error("BULK PRODUCT UPLOAD ERROR:", error);
 
@@ -1922,6 +2268,185 @@ export const bulkUploadProducts = async (req, res) => {
         process.env.NODE_ENV === "development"
           ? error.message
           : undefined,
+    });
+  }
+};
+
+// ==========================================
+// GET BULK UPLOAD STATUS
+// ==========================================
+
+export const getBulkUploadStatus = async (req, res) => {
+  try {
+    if (!req.user?._id) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+    }
+
+    const { jobId } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(jobId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid job id",
+      });
+    }
+
+    const job = await BulkUploadJob.findById(jobId);
+
+    if (!job) {
+      return res.status(404).json({
+        success: false,
+        message: "Bulk upload job not found",
+      });
+    }
+
+    const isOwner =
+      String(job.user) === String(req.user._id);
+    const isAdmin = req.user?.role === "admin";
+
+    if (!isOwner && !isAdmin) {
+      return res.status(403).json({
+        success: false,
+        message:
+          "Not authorized to view this bulk upload job",
+      });
+    }
+
+    const payload = {
+      success: true,
+      jobId: job._id,
+      status: job.status,
+      progress: {
+        total: job.total,
+        processed: job.processed,
+        created: job.created,
+        skipped: job.skipped,
+        failed: job.failed,
+      },
+      startedAt: job.startedAt,
+      completedAt: job.completedAt,
+    };
+
+    if (job.status === "completed") {
+      payload.results = job.results;
+
+      if (job.errorReportBase64) {
+        payload.errorReport = {
+          filename:
+            job.errorReportFilename ||
+            "bulk-upload-report.xlsx",
+          mimeType:
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          base64: job.errorReportBase64,
+        };
+      }
+    }
+
+    if (
+      job.status === "failed" ||
+      job.errorMessage
+    ) {
+      payload.errorMessage = job.errorMessage;
+    }
+
+    return res.status(200).json(payload);
+  } catch (error) {
+    console.error("BULK STATUS ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message:
+        "Failed to fetch bulk upload status",
+    });
+  }
+};
+
+// ==========================================
+// DOWNLOAD BULK UPLOAD TEMPLATE
+// ==========================================
+
+export const downloadBulkUploadTemplate = async (
+  req,
+  res
+) => {
+  try {
+    const headers = [
+      "Product Name",
+      "Category",
+      "Short Description",
+      "Description",
+      "Price",
+      "Unit",
+      "Subcategory",
+      "Brand",
+      "Model",
+      "Specifications",
+      "Custom Fields",
+      "Images",
+      "Image 1",
+      "Image 2",
+      "Image 3",
+    ];
+
+    const example = {
+      "Product Name": "Industrial Bearing 6204",
+      Category: "Industrial Machinery",
+      "Short Description":
+        "High-quality sealed ball bearing",
+      Description:
+        "Durable 6204 sealed ball bearing for industrial use.",
+      Price: 199.5,
+      Unit: "Piece",
+      Subcategory: "Bearings",
+      Brand: "SKF",
+      Model: "6204-2RS",
+      Specifications:
+        "Material=Chrome Steel;Inner Diameter=20mm;Outer Diameter=47mm",
+      "Custom Fields":
+        "Warranty=1 Year;Origin=India",
+      Images:
+        "https://example.com/image-1.jpg, https://example.com/image-2.jpg",
+      "Image 1": "https://example.com/image-1.jpg",
+      "Image 2": "https://example.com/image-2.jpg",
+      "Image 3": "",
+    };
+
+    const worksheet = XLSX.utils.json_to_sheet(
+      [example],
+      { header: headers }
+    );
+    const workbook = XLSX.utils.book_new();
+
+    XLSX.utils.book_append_sheet(
+      workbook,
+      worksheet,
+      "Products"
+    );
+
+    const buffer = XLSX.write(workbook, {
+      type: "buffer",
+      bookType: "xlsx",
+    });
+
+    res.setHeader(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
+    res.setHeader(
+      "Content-Disposition",
+      'attachment; filename="bulk-product-upload-template.xlsx"'
+    );
+
+    return res.send(buffer);
+  } catch (error) {
+    console.error("BULK TEMPLATE ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to generate template",
     });
   }
 };

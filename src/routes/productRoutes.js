@@ -14,16 +14,32 @@ import {
   deleteProduct,
   getProductsByCategorySlug,
   bulkUploadProducts,
+  getBulkUploadStatus,
+  downloadBulkUploadTemplate,
 } from "../controllers/productController.js";
 
 const router = express.Router();
 
-// Bulk Excel Upload
+// Bulk Excel Upload (async job)
 router.post(
   "/bulk-upload",
   protect,
   bulkExcelUpload.single("file"),
   bulkUploadProducts
+);
+
+// Bulk upload Excel template (static path before :jobId)
+router.get(
+  "/bulk-upload/template",
+  protect,
+  downloadBulkUploadTemplate
+);
+
+// Bulk upload job status
+router.get(
+  "/bulk-upload/:jobId",
+  protect,
+  getBulkUploadStatus
 );
 
 // My listings
