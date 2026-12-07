@@ -800,6 +800,11 @@ export const getProducts = async (
         ? Math.min(requestedLimit, 100)
         : 0;
 
+    // Newest-first is the default. Pass ?sort=oldest to get the
+    // earliest-listed products first (used by category fallbacks).
+    const oldestFirst =
+      String(req.query.sort || "").toLowerCase() === "oldest";
+
     let query =
       Product.find({
         status:
@@ -813,9 +818,16 @@ export const getProducts = async (
   "seller",
   "name email phone companyName city state"
 )
-        .sort({
-          createdAt: -1,
-        });
+        .sort(
+          oldestFirst
+            ? {
+                createdAt: 1,
+                _id: 1,
+              }
+            : {
+                createdAt: -1,
+              }
+        );
 
     if (limit) {
       query = query.limit(limit);
