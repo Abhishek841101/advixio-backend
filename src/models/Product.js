@@ -202,6 +202,12 @@ const productSchema = new mongoose.Schema(
 // Add the normalizedName unique index only after migration:
 // productSchema.index({ normalizedName: 1 }, { unique: true });
 
+// Default public list query: active products, newest first.
+productSchema.index({ status: 1, createdAt: -1 });
+
+// "Popular" public list query: active, featured, then most viewed.
+productSchema.index({ status: 1, isFeatured: -1, views: -1 });
+
 
 // ==========================================
 // MODEL

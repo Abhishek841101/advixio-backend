@@ -2,6 +2,7 @@ import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import morgan from "morgan";
+import compression from "compression";
 
 import adminRoutes from "./routes/adminRoutes.js";
 import adminCategoryRoutes from "./routes/adminCategoryRoutes.js";
@@ -17,6 +18,9 @@ import settingsRoutes from "./routes/settingsRoutes.js";
 const app = express();
 
 app.use(helmet());
+
+// Response compression (gzip/deflate/br) before routes.
+app.use(compression());
 
 app.use(
   cors({

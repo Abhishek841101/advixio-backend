@@ -780,8 +780,99 @@ export const getMyProducts = async (
 };
 
 // ==========================================
-// GET ALL PRODUCTS
+// GET ALL PRODUCTS (PUBLIC LIST + HELPERS)
 // ==========================================
+
+// Escape user input before using it inside a RegExp.
+const escapeRegex = (value) =>
+  String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Parse an integer query param. Non-numeric or below-min values
+// fall back to the provided default; values above max are clamped.
+const clampInt = (value, fallback, min, max) => {
+  const parsed = Number.parseInt(value, 10);
+
+  if (!Number.isFinite(parsed) || parsed < min) {
+    return fallback;
+  }
+
+  return Math.min(parsed, max);
+};
+
+// Base64 data-URI images are extremely large and must never be
+// returned by the public list endpoint.
+const isDataUriImage = (image) =>
+  typeof image === "string" &&
+  image.trim().toLowerCase().startsWith("data:");
+
+const CARD_VIEW_SELECT = [
+  "name",
+  "slug",
+  "shortDescription",
+  "price",
+  "unit",
+  "images",
+  "category",
+  "companyName",
+  "location.city",
+  "location.state",
+  "isFeatured",
+  "createdAt",
+].join(" ");
+
+const CARD_SELLER_SELECT = "companyName city state";
+
+const PRODUCT_LIST_SORTS = {
+  newest: { createdAt: -1, _id: -1 },
+  oldest: { createdAt: 1, _id: 1 },
+  popular: { isFeatured: -1, views: -1, createdAt: -1 },
+};
+
+const toCardView = (product) => {
+  const rawImages =
+    Array.isArray(product.images) ? product.images : [];
+
+  // Only the first usable image is returned, and data URIs are skipped.
+  const firstImage = rawImages.find(
+    (image) =>
+      typeof image === "string" &&
+      image.trim() !== "" &&
+      !isDataUriImage(image)
+  );
+
+  return {
+    _id: product._id,
+    name: product.name,
+    slug: product.slug,
+    shortDescription:
+      typeof product.shortDescription === "string"
+        ? product.shortDescription.slice(0, 160)
+        : "",
+    price: product.price,
+    unit: product.unit,
+    images: firstImage ? [firstImage] : [],
+    category: product.category
+      ? {
+          name: product.category.name,
+          slug: product.category.slug,
+        }
+      : null,
+    companyName: product.companyName || "",
+    location: {
+      city: product.location?.city || "",
+      state: product.location?.state || "",
+    },
+    seller: product.seller
+      ? {
+          companyName: product.seller.companyName || "",
+          city: product.seller.city || "",
+          state: product.seller.state || "",
+        }
+      : null,
+    isFeatured: Boolean(product.isFeatured),
+    createdAt: product.createdAt,
+  };
+};
 
 export const getProducts = async (
   req,
@@ -790,63 +881,144 @@ export const getProducts = async (
 
   try {
 
-    const requestedLimit =
-      Number.parseInt(
-        req.query.limit,
-        10
-      );
+    // ------------------------------------------
+    // PAGINATION (defaults are safe, invalid values fall back)
+    // ------------------------------------------
+
+    const page =
+      clampInt(req.query.page, 1, 1, Number.MAX_SAFE_INTEGER);
 
     const limit =
-      Number.isFinite(requestedLimit) &&
-      requestedLimit > 0
-        ? Math.min(requestedLimit, 100)
-        : 0;
+      clampInt(req.query.limit, 24, 1, 100);
 
-    // Newest-first is the default. Pass ?sort=oldest to get the
-    // earliest-listed products first (used by category fallbacks).
-    const oldestFirst =
-      String(req.query.sort || "").toLowerCase() === "oldest";
+    const skip =
+      (page - 1) * limit;
 
-    let query =
-      Product.find({
-        status:
-          "active",
-      })
-        .populate(
-          "category",
-          "name slug"
-        )
-        .populate(
-  "seller",
-  "name email phone companyName city state"
-)
-        .sort(
-          oldestFirst
-            ? {
-                createdAt: 1,
-                _id: 1,
-              }
-            : {
-                createdAt: -1,
-              }
-        );
+    // ------------------------------------------
+    // VIEW + SORT
+    // ------------------------------------------
 
-    if (limit) {
-      query = query.limit(limit);
+    const view =
+      String(req.query.view || "card").toLowerCase() === "full"
+        ? "full"
+        : "card";
+
+    const sortKey =
+      String(req.query.sort || "").toLowerCase();
+
+    const sort =
+      PRODUCT_LIST_SORTS[sortKey] || PRODUCT_LIST_SORTS.newest;
+
+    // ------------------------------------------
+    // FILTERS (existing public rule: only active products)
+    // ------------------------------------------
+
+    const filter = {
+      status: "active",
+    };
+
+    // Category filter accepts either an ObjectId or a category slug.
+    const rawCategory =
+      typeof req.query.category === "string"
+        ? req.query.category.trim()
+        : "";
+
+    if (rawCategory) {
+
+      if (mongoose.Types.ObjectId.isValid(rawCategory)) {
+        filter.category = rawCategory;
+      } else {
+        const category = await Category.findOne({
+          slug: rawCategory.toLowerCase(),
+        })
+          .select("_id")
+          .lean();
+
+        // Unknown slug -> match nothing instead of returning everything.
+        filter.category =
+          category?._id || new mongoose.Types.ObjectId();
+      }
     }
 
-    const products =
-      await query;
+    // Text search across the public-facing fields.
+    const rawSearch =
+      typeof req.query.search === "string"
+        ? req.query.search.trim().slice(0, 100)
+        : "";
+
+    if (rawSearch) {
+      const searchRegex = new RegExp(escapeRegex(rawSearch), "i");
+
+      filter.$or = [
+        { name: searchRegex },
+        { shortDescription: searchRegex },
+        { description: searchRegex },
+        { brand: searchRegex },
+        { model: searchRegex },
+        { subcategory: searchRegex },
+        { companyName: searchRegex },
+      ];
+    }
+
+    // ------------------------------------------
+    // QUERY (filter/sort/paginate in MongoDB)
+    // ------------------------------------------
+
+    let query;
+
+    if (view === "full") {
+      // Full view keeps the complete product document but never
+      // exposes private seller contact fields (email/phone).
+      query = Product.find(filter)
+        .populate("category", "name slug")
+        .populate("seller", "name companyName city state")
+        .sort(sort)
+        .skip(skip)
+        .limit(limit)
+        .lean();
+    } else {
+      query = Product.find(filter)
+        .select(CARD_VIEW_SELECT)
+        .populate("category", "name slug")
+        .populate("seller", CARD_SELLER_SELECT)
+        .sort(sort)
+        .skip(skip)
+        .limit(limit)
+        .lean();
+    }
+
+    const [products, total] = await Promise.all([
+      query,
+      Product.countDocuments(filter),
+    ]);
+
+    const data =
+      view === "full" ? products : products.map(toCardView);
+
+    const pages =
+      total > 0 ? Math.ceil(total / limit) : 0;
+
+    // Cache the public list briefly; allow stale content while
+    // revalidating in the background.
+    res.set(
+      "Cache-Control",
+      "public, max-age=60, stale-while-revalidate=300"
+    );
 
     return res.status(200).json({
 
       success: true,
 
       count:
-        products.length,
+        data.length,
 
-      data:
-        products,
+      total,
+
+      page,
+
+      pages,
+
+      data,
     });
 
   } catch (error) {
