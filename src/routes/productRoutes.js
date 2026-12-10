@@ -16,6 +16,8 @@ import {
   bulkUploadProducts,
   getBulkUploadStatus,
   downloadBulkUploadTemplate,
+  uploadBulkImages,
+  assignBulkImages,
 } from "../controllers/productController.js";
 
 const router = express.Router();
@@ -24,7 +26,21 @@ const router = express.Router();
 router.post(
   "/bulk-upload",
   protect,
-  bulkExcelUpload.single("file"),
+  (req, res, next) => {
+    bulkExcelUpload.single("file")(req, res, (error) => {
+      if (error) {
+        return res.status(400).json({
+          success: false,
+          message:
+            error.code === "LIMIT_FILE_SIZE"
+              ? "Excel file must be smaller than 50MB"
+              : error.message || "Excel upload failed",
+        });
+      }
+
+      next();
+    });
+  },
   bulkUploadProducts
 );
 
@@ -40,6 +56,32 @@ router.get(
   "/bulk-upload/:jobId",
   protect,
   getBulkUploadStatus
+);
+
+// Bulk product images: upload compressed files, then attach URLs
+router.post(
+  "/bulk-images/upload",
+  protect,
+  (req, res, next) => {
+    upload.array("images", 10)(req, res, (error) => {
+      if (error) {
+        return res.status(400).json({
+          success: false,
+          message:
+            error.message || "Image upload failed",
+        });
+      }
+
+      next();
+    });
+  },
+  uploadBulkImages
+);
+
+router.post(
+  "/bulk-images/assign",
+  protect,
+  assignBulkImages
 );
 
 // My listings

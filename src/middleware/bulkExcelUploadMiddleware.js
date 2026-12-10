@@ -18,7 +18,9 @@ const bulkExcelUpload = multer({
   storage,
   fileFilter,
   limits: {
-    fileSize: 10 * 1024 * 1024,
+    // Workbooks with photos pasted into cells can get large, so
+    // allow more than a data-only sheet.
+    fileSize: 50 * 1024 * 1024,
   },
 });
 

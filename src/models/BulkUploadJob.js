@@ -63,7 +63,8 @@ const bulkUploadJobSchema = new mongoose.Schema(
     },
 
     // Per-row outcome:
-    // { row, name, status, message, productId, skippedImages }
+    // { row, name, status, message, productId, imageCount,
+    //   skippedImages }
     results: {
       type: [mongoose.Schema.Types.Mixed],
       default: [],

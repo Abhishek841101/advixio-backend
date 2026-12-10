@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import zlib from "node:zlib";
 import Product from "../models/Product.js";
 import Category from "../models/Category.js";
 import User from "../models/User.js";
@@ -382,27 +383,6 @@ export const createProduct = async (req, res) => {
 
     const uploadedFiles = req.files || [];
 
-console.log("========== UPDATE IMAGE DEBUG ==========");
-
-console.log("FILES COUNT:", req.files?.length);
-
-req.files?.forEach((file, index) => {
-  console.log(`FILE ${index}:`, {
-    originalname: file.originalname,
-    mimetype: file.mimetype,
-    path: file.path,
-    hasBuffer: !!file.buffer,
-    size: file.size,
-    keys: Object.keys(file),
-  });
-});
-
-console.log("IMAGE MANIFEST:", req.body.imageManifest);
-
-console.log("========================================");
-
-
-
     if (uploadedFiles.length > 3) {
       return res.status(400).json({
         success: false,
@@ -410,14 +390,29 @@ console.log("========================================");
       });
     }
 
-    const imageUrls = uploadedFiles
-      .map((file) => file.path)
-      .filter(Boolean);
+    // Middleware uses memory storage, so upload each buffer to
+    // Cloudinary (same approach as updateProduct) instead of
+    // relying on a non-existent file.path.
+    let imageUrls = [];
 
-    if (imageUrls.length !== uploadedFiles.length) {
+    try {
+      imageUrls = await Promise.all(
+        uploadedFiles.map(async (file) => {
+          if (
+            !Buffer.isBuffer(file.buffer) ||
+            !file.mimetype?.startsWith("image/")
+          ) {
+            throw new Error("Uploaded image is invalid");
+          }
+
+          return uploadToCloudinary(file.buffer);
+        })
+      );
+    } catch (error) {
       return res.status(400).json({
         success: false,
-        message: "One or more uploaded images are invalid",
+        message:
+          error.message || "Image upload failed",
       });
     }
 
@@ -1855,6 +1850,920 @@ const MAX_BULK_PRODUCTS = 500;
 const MAX_BULK_IMAGES = 3;
 
 // ==========================================
+// XLSX EMBEDDED IMAGE HELPERS
+// ==========================================
+// Supports the common case where suppliers paste photos directly
+// into Excel cells (instead of putting image URLs in columns).
+// No extra dependency: .xlsx is a ZIP we can read with Node's zlib.
+
+const MIME_BY_EXT = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  gif: "image/gif",
+  webp: "image/webp",
+  bmp: "image/bmp",
+  tif: "image/tiff",
+  tiff: "image/tiff",
+};
+
+// Cap a single uncompressed ZIP entry so a crafted workbook cannot
+// expand to an unbounded amount of memory.
+const MAX_ZIP_ENTRY_BYTES = 16 * 1024 * 1024;
+
+const readZipEntries = (buffer) => {
+  const entries = new Map();
+
+  // End of central directory record (EOCD)
+  let eocd = -1;
+
+  for (
+    let i = buffer.length - 22;
+    i >= Math.max(0, buffer.length - 65557);
+    i -= 1
+  ) {
+    if (buffer.readUInt32LE(i) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+
+  if (eocd === -1) return entries;
+
+  const total = buffer.readUInt16LE(eocd + 10);
+  let offset = buffer.readUInt32LE(eocd + 16);
+
+  for (let i = 0; i < total; i += 1) {
+    if (offset + 46 > buffer.length) break;
+    if (buffer.readUInt32LE(offset) !== 0x02014b50) break;
+
+    const compression = buffer.readUInt16LE(offset + 10);
+    const compressedSize = buffer.readUInt32LE(offset + 20);
+    const uncompressedSize = buffer.readUInt32LE(offset + 24);
+    const nameLength = buffer.readUInt16LE(offset + 28);
+    const extraLength = buffer.readUInt16LE(offset + 30);
+    const commentLength = buffer.readUInt16LE(offset + 32);
+    const localOffset = buffer.readUInt32LE(offset + 42);
+
+    const name = buffer
+      .slice(offset + 46, offset + 46 + nameLength)
+      .toString("utf8");
+
+    entries.set(name, {
+      compression,
+      compressedSize,
+      uncompressedSize,
+      localOffset,
+    });
+
+    offset += 46 + nameLength + extraLength + commentLength;
+  }
+
+  return entries;
+};
+
+const readZipEntry = (buffer, entry) => {
+  const { localOffset } = entry;
+
+  if (localOffset + 30 > buffer.length) return null;
+  if (buffer.readUInt32LE(localOffset) !== 0x04034b50) {
+    return null;
+  }
+
+  if (
+    entry.uncompressedSize > MAX_ZIP_ENTRY_BYTES ||
+    entry.compressedSize > MAX_ZIP_ENTRY_BYTES
+  ) {
+    return null;
+  }
+
+  const nameLength = buffer.readUInt16LE(localOffset + 26);
+  const extraLength = buffer.readUInt16LE(localOffset + 28);
+  const dataStart = localOffset + 30 + nameLength + extraLength;
+  const dataEnd = dataStart + entry.compressedSize;
+
+  if (dataEnd > buffer.length) return null;
+
+  const data = buffer.slice(dataStart, dataEnd);
+
+  if (entry.compression === 0) return data;
+
+  if (entry.compression === 8) {
+    return zlib.inflateRawSync(data, {
+      maxOutputLength: MAX_ZIP_ENTRY_BYTES,
+    });
+  }
+
+  return null;
+};
+
+const getZipText = (buffer, entries, name) => {
+  const entry = entries.get(name);
+
+  if (!entry) return null;
+
+  const data = readZipEntry(buffer, entry);
+
+  return data ? data.toString("utf8") : null;
+};
+
+const getZipBuffer = (buffer, entries, name) => {
+  const entry = entries.get(name);
+
+  if (!entry) return null;
+
+  return readZipEntry(buffer, entry);
+};
+
+const normalizeZipPath = (base, target) => {
+  if (!target) return "";
+
+  const raw = target.replace(/\\/g, "/");
+
+  if (raw.startsWith("/")) {
+    return raw.replace(/^\/+/, "");
+  }
+
+  const baseParts = base.split("/");
+  baseParts.pop(); // remove file name
+
+  const parts = `${baseParts.join("/")}/${raw}`.split("/");
+  const stack = [];
+
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+
+    if (part === "..") {
+      stack.pop();
+      continue;
+    }
+
+    stack.push(part);
+  }
+
+  return stack.join("/");
+};
+
+const parseXmlAttributes = (tag) => {
+  const attrs = {};
+  const re = /([A-Za-z_][\w:.-]*)="([^"]*)"/g;
+  let match;
+
+  while ((match = re.exec(tag)) !== null) {
+    attrs[match[1]] = match[2];
+  }
+
+  return attrs;
+};
+
+// ==========================================
+// "PLACE IN CELL" IMAGES (RICH VALUES)
+// ==========================================
+// Modern Excel stores images inserted "in cell" as rich values, not
+// as drawing anchors. The chain is:
+//   sheet cell @vm -> metadata.xml -> richData/richValue*.xml
+//   -> richData/richValueRel.xml -> media/*
+// Both the legacy (richValue*) and modern (rdrichvalue*) stores are
+// supported.
+
+const extractInCellImageMap = (
+  buffer,
+  entries,
+  sheetXml
+) => {
+  const imagesByRow = new Map();
+
+  const isBlank = (value) =>
+    value === undefined ||
+    value === null ||
+    String(value).trim() === "";
+
+  const getTags = (xml, tagName) => {
+    const re = new RegExp(
+      `<(?:[A-Za-z_][\\w.-]*:)?${tagName}\\b[^>]*>`,
+      "g"
+    );
+
+    return xml.match(re) || [];
+  };
+
+  const getBlocks = (xml, tagName) => {
+    const re = new RegExp(
+      `<(?:[A-Za-z_][\\w.-]*:)?${tagName}\\b[^>]*>[\\s\\S]*?<\\/(?:[A-Za-z_][\\w.-]*:)?${tagName}>`,
+      "g"
+    );
+
+    return xml.match(re) || [];
+  };
+
+  const metadataXml = getZipText(
+    buffer,
+    entries,
+    "xl/metadata.xml"
+  );
+  const richValueRelXml = getZipText(
+    buffer,
+    entries,
+    "xl/richData/richValueRel.xml"
+  );
+
+  if (!metadataXml || !richValueRelXml) {
+    return imagesByRow;
+  }
+
+  // 1) Metadata type index that means XLRICHVALUE.
+  let xlRichValueType = 0;
+
+  getTags(metadataXml, "metadataType").forEach(
+    (tag, index) => {
+      const attrs = parseXmlAttributes(tag);
+
+      if (
+        String(attrs.name || "").toUpperCase() ===
+        "XLRICHVALUE"
+      ) {
+        xlRichValueType = index + 1;
+      }
+    }
+  );
+
+  // 2) futureMetadata(XLRICHVALUE) -> rich value indexes.
+  let futureValues = [];
+
+  for (const block of getBlocks(
+    metadataXml,
+    "futureMetadata"
+  )) {
+    const attrs = parseXmlAttributes(
+      getTags(block, "futureMetadata")[0] || ""
+    );
+
+    if (
+      String(attrs.name || "").toUpperCase() !==
+      "XLRICHVALUE"
+    ) {
+      continue;
+    }
+
+    futureValues = getBlocks(block, "bk").map((bk) => {
+      const rvb = getTags(bk, "rvb")[0] || "";
+      const match = rvb.match(/\bi="(\d+)"/);
+
+      return match ? Number(match[1]) : null;
+    });
+
+    break;
+  }
+
+  // 3) valueMetadata: the vm index is 1-based.
+  const valueMetadataBlock =
+    getBlocks(metadataXml, "valueMetadata")[0];
+
+  if (!valueMetadataBlock) return imagesByRow;
+
+  const valueBks = getBlocks(valueMetadataBlock, "bk");
+
+  // 4) Rich value store (modern rdrichvalue.xml or legacy
+  // richValue.xml).
+  const richValueXml =
+    getZipText(
+      buffer,
+      entries,
+      "xl/richData/rdrichvalue.xml"
+    ) ||
+    getZipText(
+      buffer,
+      entries,
+      "xl/richData/richValue.xml"
+    );
+
+  if (!richValueXml) return imagesByRow;
+
+  const richValues = getBlocks(richValueXml, "rv").map(
+    (block) => {
+      const attrs = parseXmlAttributes(
+        getTags(block, "rv")[0] || ""
+      );
+
+      const values = [];
+
+      const valueTags =
+        block.match(
+          /<(?:[A-Za-z_][\w.-]*:)?v\b[^>]*\/>|<(?:[A-Za-z_][\w.-]*:)?v\b[^>]*>[\s\S]*?<\/(?:[A-Za-z_][\w.-]*:)?v>/g
+        ) || [];
+
+      for (const valueTag of valueTags) {
+        const valueAttrs = parseXmlAttributes(
+          getTags(valueTag, "v")[0] || ""
+        );
+
+        const value = valueTag
+          .replace(/^<[^>]*>/, "")
+          .replace(/<\/[^>]*>$/, "")
+          .trim();
+
+        values.push({
+          value,
+          kind: valueAttrs.kind || "",
+        });
+      }
+
+      return {
+        structure: attrs.s ?? attrs.type,
+        modern: attrs.s !== undefined,
+        values,
+      };
+    }
+  );
+
+  // 5) Structures tell us which positional value is the image
+  // relationship.
+  const modernStructureXml = getZipText(
+    buffer,
+    entries,
+    "xl/richData/rdrichvaluestructure.xml"
+  );
+  const legacyStructureXml = getZipText(
+    buffer,
+    entries,
+    "xl/richData/richValueStructure.xml"
+  );
+
+  const modernStructures = modernStructureXml
+    ? getBlocks(modernStructureXml, "s").map((block) => {
+        const attrs = parseXmlAttributes(
+          getTags(block, "s")[0] || ""
+        );
+
+        if (attrs.t !== "_localImage") return null;
+
+        const keys = getTags(block, "k").map((tag) =>
+          parseXmlAttributes(tag)
+        );
+
+        const position = keys.findIndex(
+          (key) =>
+            key.n === "_rvRel:LocalImageIdentifier"
+        );
+
+        return position >= 0 ? position : null;
+      })
+    : [];
+
+  const legacyStructures = legacyStructureXml
+    ? getBlocks(legacyStructureXml, "structure").map(
+        (block) => {
+          const members = getTags(block, "member").map(
+            (tag) => parseXmlAttributes(tag)
+          );
+
+          const position = members.findIndex(
+            (member) =>
+              member.kind === "rel" ||
+              member.name === "imageRel"
+          );
+
+          return position >= 0 ? position : null;
+        }
+      )
+    : [];
+
+  // 6) Relationship slot table.
+  const relIds = [];
+
+  for (const tag of getTags(
+    richValueRelXml,
+    "rel"
+  )) {
+    const attrs = parseXmlAttributes(tag);
+
+    if (attrs["r:id"]) {
+      relIds.push(attrs["r:id"]);
+    }
+  }
+
+  if (!relIds.length) return imagesByRow;
+
+  const richValueRelRelsXml = getZipText(
+    buffer,
+    entries,
+    "xl/richData/_rels/richValueRel.xml.rels"
+  );
+
+  if (!richValueRelRelsXml) return imagesByRow;
+
+  const relationshipTargets = new Map();
+
+  for (const tag of richValueRelRelsXml.match(
+    /<Relationship\b[^>]*\/?>/g
+  ) || []) {
+    const attrs = parseXmlAttributes(tag);
+
+    if (attrs.Id && attrs.Target) {
+      relationshipTargets.set(attrs.Id, attrs.Target);
+    }
+  }
+
+  // 7) Worksheet cells with a vm pointer.
+  for (const tag of getTags(sheetXml, "c")) {
+    const attrs = parseXmlAttributes(tag);
+
+    if (isBlank(attrs.vm)) continue;
+
+    const ref = String(attrs.r || "");
+    const rowMatch = ref.match(/^[A-Za-z]+(\d+)$/);
+
+    if (!rowMatch) continue;
+
+    const vm = Number(attrs.vm);
+
+    if (!Number.isFinite(vm) || vm < 1) continue;
+
+    const valueBk = valueBks[vm - 1];
+
+    if (!valueBk) continue;
+
+    const rc = parseXmlAttributes(
+      getTags(valueBk, "rc")[0] || ""
+    );
+    const rcType = Number(rc.t);
+
+    if (
+      xlRichValueType &&
+      rcType &&
+      rcType !== xlRichValueType
+    ) {
+      continue;
+    }
+
+    const futureIndex = Number(rc.v);
+
+    if (!Number.isFinite(futureIndex)) continue;
+
+    const rvIndex = Number.isFinite(
+      futureValues[futureIndex]
+    )
+      ? futureValues[futureIndex]
+      : futureIndex;
+
+    const richValue = richValues[rvIndex];
+
+    if (!richValue) continue;
+
+    const structureIndex = Number(richValue.structure);
+    let keyPosition = null;
+
+    if (Number.isFinite(structureIndex)) {
+      keyPosition = richValue.modern
+        ? modernStructures[structureIndex]
+        : legacyStructures[structureIndex];
+    }
+
+    if (keyPosition === null || keyPosition === undefined) {
+      keyPosition = richValue.values.findIndex(
+        (item) => item.kind === "rel"
+      );
+    }
+
+    if (keyPosition < 0 || keyPosition === undefined) {
+      keyPosition = 0;
+    }
+
+    const relSlot = Number(
+      richValue.values[keyPosition]?.value
+    );
+
+    if (!Number.isFinite(relSlot) || relSlot < 0) {
+      continue;
+    }
+
+    const relId = relIds[relSlot];
+    const target = relId
+      ? relationshipTargets.get(relId)
+      : null;
+
+    if (!target) continue;
+
+    const mediaPath = normalizeZipPath(
+      "xl/richData/richValueRel.xml",
+      target
+    );
+
+    if (!entries.get(mediaPath)) continue;
+
+    const ext =
+      mediaPath.split(".").pop()?.toLowerCase() || "jpg";
+    const mimeType = MIME_BY_EXT[ext] || "image/jpeg";
+
+    const row = Number(rowMatch[1]);
+    const colLetters = ref.match(/^[A-Za-z]+/)?.[0] || "";
+
+    let col = 0;
+
+    for (const ch of colLetters.toUpperCase()) {
+      col = col * 26 + (ch.charCodeAt(0) - 64);
+    }
+
+    col -= 1;
+
+    const existing = imagesByRow.get(row) || [];
+
+    if (existing.length >= MAX_BULK_IMAGES) continue;
+
+    if (
+      existing.some((image) => image.mediaPath === mediaPath)
+    ) {
+      continue;
+    }
+
+    existing.push({
+      row,
+      col,
+      mediaPath,
+      mimeType,
+      ext,
+    });
+
+    imagesByRow.set(row, existing);
+  }
+
+  return imagesByRow;
+};
+
+const extractEmbeddedImagesFromXlsx = (
+  buffer,
+  sheetName
+) => {
+  const imagesByRow = new Map();
+
+  try {
+    const entries = readZipEntries(buffer);
+
+    if (!entries.size) return imagesByRow;
+
+    const workbookXml = getZipText(
+      buffer,
+      entries,
+      "xl/workbook.xml"
+    );
+    const workbookRelsXml = getZipText(
+      buffer,
+      entries,
+      "xl/_rels/workbook.xml.rels"
+    );
+
+    if (!workbookXml || !workbookRelsXml) {
+      return imagesByRow;
+    }
+
+    const sheetTags =
+      workbookXml.match(/<sheet\b[^>]*\/?>/g) || [];
+    const relTags =
+      workbookRelsXml.match(
+        /<Relationship\b[^>]*\/?>/g
+      ) || [];
+
+    const relsById = new Map();
+
+    for (const tag of relTags) {
+      const attrs = parseXmlAttributes(tag);
+
+      if (attrs.Id && attrs.Target) {
+        relsById.set(attrs.Id, {
+          target: attrs.Target,
+          type: attrs.Type || "",
+        });
+      }
+    }
+
+    let sheetRelId = null;
+
+    for (const tag of sheetTags) {
+      const attrs = parseXmlAttributes(tag);
+      const name = attrs.name || attrs["name"];
+      const relId =
+        attrs["r:id"] ||
+        attrs["r:Id"] ||
+        attrs["r:id".toLowerCase()];
+
+      if (!relId) continue;
+
+      if (!sheetName || name === sheetName) {
+        sheetRelId = relId;
+        if (name === sheetName) break;
+      }
+    }
+
+    const sheetRel = sheetRelId
+      ? relsById.get(sheetRelId)
+      : null;
+
+    if (!sheetRel?.target) return imagesByRow;
+
+    const sheetPath = normalizeZipPath(
+      "xl/workbook.xml",
+      sheetRel.target
+    );
+
+    const sheetXml = getZipText(buffer, entries, sheetPath);
+
+    if (!sheetXml) return imagesByRow;
+
+    // Excel's "Place in Cell" images are not stored as drawing
+    // anchors. Pull them from the rich value tables first so they
+    // survive any early return in the floating-image path below.
+    try {
+      const inCellByRow = extractInCellImageMap(
+        buffer,
+        entries,
+        sheetXml
+      );
+
+      for (const [row, images] of inCellByRow.entries()) {
+        const existing = imagesByRow.get(row) || [];
+
+        for (const image of images) {
+          if (existing.length >= MAX_BULK_IMAGES) break;
+
+          if (
+            existing.some(
+              (item) => item.mediaPath === image.mediaPath
+            )
+          ) {
+            continue;
+          }
+
+          existing.push(image);
+        }
+
+        if (existing.length) {
+          imagesByRow.set(row, existing);
+        }
+      }
+    } catch (inCellError) {
+      console.error(
+        "IN-CELL XLSX IMAGE PARSE ERROR:",
+        inCellError
+      );
+    }
+
+    // Find drawing relationship for this sheet.
+    const sheetDir = sheetPath.slice(
+      0,
+      sheetPath.lastIndexOf("/") + 1
+    );
+    const sheetFile = sheetPath.slice(
+      sheetPath.lastIndexOf("/") + 1
+    );
+    const sheetRelsPath = `${sheetDir}_rels/${sheetFile}.rels`;
+    const sheetRelsXml = getZipText(
+      buffer,
+      entries,
+      sheetRelsPath
+    );
+
+    if (!sheetRelsXml) return imagesByRow;
+
+    const sheetRelTags =
+      sheetRelsXml.match(
+        /<Relationship\b[^>]*\/?>/g
+      ) || [];
+
+    let drawingTarget = null;
+
+    for (const tag of sheetRelTags) {
+      const attrs = parseXmlAttributes(tag);
+      const type = attrs.Type || "";
+
+      if (type.includes("/drawing")) {
+        drawingTarget = attrs.Target || null;
+        break;
+      }
+    }
+
+    if (!drawingTarget) return imagesByRow;
+
+    const drawingPath = normalizeZipPath(
+      sheetPath,
+      drawingTarget
+    );
+    const drawingXml = getZipText(
+      buffer,
+      entries,
+      drawingPath
+    );
+
+    if (!drawingXml) return imagesByRow;
+
+    const drawingDir = drawingPath.slice(
+      0,
+      drawingPath.lastIndexOf("/") + 1
+    );
+    const drawingFile = drawingPath.slice(
+      drawingPath.lastIndexOf("/") + 1
+    );
+    const drawingRelsPath = `${drawingDir}_rels/${drawingFile}.rels`;
+    const drawingRelsXml = getZipText(
+      buffer,
+      entries,
+      drawingRelsPath
+    );
+
+    const drawingRelTags =
+      (drawingRelsXml || "").match(
+        /<Relationship\b[^>]*\/?>/g
+      ) || [];
+
+    const drawingRels = new Map();
+
+    for (const tag of drawingRelTags) {
+      const attrs = parseXmlAttributes(tag);
+
+      if (attrs.Id && attrs.Target) {
+        drawingRels.set(attrs.Id, attrs.Target);
+      }
+    }
+
+    const anchorRe =
+      /<(?:xdr:)?(?:oneCellAnchor|twoCellAnchor)\b[\s\S]*?<\/(?:xdr:)?(?:oneCellAnchor|twoCellAnchor)>/g;
+
+    let anchorMatch;
+
+    while ((anchorMatch = anchorRe.exec(drawingXml)) !== null) {
+      const anchorXml = anchorMatch[0];
+
+      // Use the "from" cell (top-left) as the image's row.
+      const fromMatch = anchorXml.match(
+        /<(?:xdr:)?from>([\s\S]*?)<\/(?:xdr:)?from>/
+      );
+
+      const fromXml = fromMatch ? fromMatch[1] : anchorXml;
+
+      const rowMatch = fromXml.match(
+        /<(?:xdr:)?row>(\d+)<\/(?:xdr:)?row>/
+      );
+      const colMatch = fromXml.match(
+        /<(?:xdr:)?col>(\d+)<\/(?:xdr:)?col>/
+      );
+
+      const blipMatch = anchorXml.match(
+        /<(?:a:)?blip\b[^>]*\br:embed="([^"]+)"/
+      );
+
+      if (!rowMatch || !blipMatch) continue;
+
+      // Drawing anchors are 0-based; sheet rows used by the
+      // importer are 1-based (row 1 = header).
+      const excelRow = Number(rowMatch[1]) + 1;
+      const col = colMatch ? Number(colMatch[1]) : 0;
+      const embedId = blipMatch[1];
+      const target = drawingRels.get(embedId);
+
+      if (!target) continue;
+
+      if (excelRow < 2) continue;
+
+      const mediaPath = normalizeZipPath(drawingPath, target);
+      const mediaEntry = entries.get(mediaPath);
+
+      if (!mediaEntry) continue;
+
+      const ext = mediaPath
+        .split(".")
+        .pop()
+        ?.toLowerCase() || "jpg";
+      const mimeType = MIME_BY_EXT[ext] || "image/jpeg";
+
+      const existing = imagesByRow.get(excelRow) || [];
+
+      if (existing.length >= MAX_BULK_IMAGES) continue;
+
+      // Avoid duplicates by media path within the same row.
+      if (existing.some((img) => img.mediaPath === mediaPath)) {
+        continue;
+      }
+
+      existing.push({
+        row: excelRow,
+        col,
+        mediaPath,
+        mimeType,
+        ext,
+      });
+
+      imagesByRow.set(excelRow, existing);
+    }
+  } catch (error) {
+    console.error(
+      "EMBEDDED XLSX IMAGE PARSE ERROR:",
+      error
+    );
+  }
+
+  return imagesByRow;
+};
+
+const MAX_EMBEDDED_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_EMBEDDED_TOTAL_BYTES = 200 * 1024 * 1024;
+
+const extractEmbeddedImageBuffers = (
+  buffer,
+  embeddedByRow
+) => {
+  const result = new Map();
+
+  try {
+    const entries = readZipEntries(buffer);
+    let totalBytes = 0;
+
+    for (const [row, images] of embeddedByRow.entries()) {
+      if (totalBytes >= MAX_EMBEDDED_TOTAL_BYTES) break;
+
+      const buffers = [];
+      const ordered = [...images].sort(
+        (a, b) => a.col - b.col
+      );
+
+      for (const image of ordered) {
+        const data = getZipBuffer(
+          buffer,
+          entries,
+          image.mediaPath
+        );
+
+        if (!data || !data.length) continue;
+        if (data.length > MAX_EMBEDDED_IMAGE_BYTES) continue;
+
+        totalBytes += data.length;
+
+        buffers.push({
+          buffer: data,
+          mimeType: image.mimeType,
+          originalName:
+            image.mediaPath.split("/").pop() ||
+            `image.${image.ext}`,
+        });
+
+        if (
+          buffers.length >= MAX_BULK_IMAGES ||
+          totalBytes >= MAX_EMBEDDED_TOTAL_BYTES
+        ) {
+          break;
+        }
+      }
+
+      if (buffers.length) {
+        result.set(row, buffers);
+      }
+    }
+  } catch (error) {
+    console.error(
+      "EMBEDDED XLSX IMAGE BUFFER ERROR:",
+      error
+    );
+  }
+
+  return result;
+};
+
+// In-memory store for embedded image buffers while a bulk job is
+// queued/processing. Safe because the bulk queue is in-process.
+const bulkJobEmbeddedImages = new Map();
+
+const uploadEmbeddedImagesToCloudinary = async (
+  images
+) => {
+  const uploaded = [];
+  const skippedImages = [];
+
+  const settled = await Promise.allSettled(
+    images.map(async (image) => {
+      const url = await uploadToCloudinary(image.buffer);
+
+      if (!isProductImageUrl(url)) {
+        throw new Error("Cloudinary returned an invalid image URL");
+      }
+
+      return url;
+    })
+  );
+
+  settled.forEach((outcome, index) => {
+    if (outcome.status === "fulfilled") {
+      uploaded.push(outcome.value);
+    } else {
+      skippedImages.push({
+        url: images[index]?.originalName || "embedded-image",
+        reason:
+          outcome.reason?.message || "Image upload failed",
+      });
+    }
+  });
+
+  return { uploaded, skippedImages };
+};
+
+// ==========================================
 // BULK IMAGE HELPERS
 // ==========================================
 
@@ -1871,7 +2780,7 @@ const collectImageUrls = (getValue) => {
     .filter(Boolean)
     .flatMap((value) => String(value).split(/[,;\n\r]+/))
     .map((url) => url.trim())
-    .filter(Boolean);
+    .filter((url) => /^https?:\/\//i.test(url));
 
   const unique = [];
   const seen = new Set();
@@ -2006,6 +2915,7 @@ const processBulkUploadRow = async ({
   excelRowNumber,
   uploadedNames,
   seller,
+  embeddedImages = [],
 }) => {
   const name = getValue("Product Name", "Name");
   const category = getValue("Category");
@@ -2092,17 +3002,50 @@ const processBulkUploadRow = async ({
     slug = `${baseSlug}-${Date.now()}-${slugAttempt}`;
   }
 
-  // Images
+  // Images: photos pasted into Excel cells take priority, then
+  // image URLs in the sheet fill any remaining slots.
   const imageUrls = collectImageUrls(getValue);
   let uploadedImages = [];
   let skippedImages = [];
 
-  if (imageUrls.length) {
-    const imageResult =
-      await uploadImageUrlsToCloudinary(imageUrls);
+  if (embeddedImages.length) {
+    const embeddedResult =
+      await uploadEmbeddedImagesToCloudinary(
+        embeddedImages.slice(0, MAX_BULK_IMAGES)
+      );
 
-    uploadedImages = imageResult.uploaded;
-    skippedImages = imageResult.skippedImages;
+    uploadedImages = embeddedResult.uploaded;
+    skippedImages = embeddedResult.skippedImages;
+  }
+
+  const remainingSlots = Math.max(
+    0,
+    MAX_BULK_IMAGES - uploadedImages.length
+  );
+
+  if (imageUrls.length && remainingSlots > 0) {
+    const imageResult =
+      await uploadImageUrlsToCloudinary(
+        imageUrls.slice(0, remainingSlots)
+      );
+
+    uploadedImages = [
+      ...uploadedImages,
+      ...imageResult.uploaded,
+    ].slice(0, MAX_BULK_IMAGES);
+
+    skippedImages = [
+      ...skippedImages,
+      ...imageResult.skippedImages,
+    ];
+  } else if (imageUrls.length && remainingSlots <= 0) {
+    skippedImages.push(
+      ...imageUrls.map((url) => ({
+        url,
+        reason:
+          "Maximum 3 images per product (embedded photos used)",
+      }))
+    );
   }
 
   const productData = {
@@ -2148,6 +3091,7 @@ const processBulkUploadRow = async ({
     name: cleanName,
     status: "created",
     productId: product._id,
+    imageCount: uploadedImages.length,
     skippedImages: skippedImages.length
       ? skippedImages
       : undefined,
@@ -2159,6 +3103,15 @@ const processBulkUploadRow = async ({
 // ==========================================
 
 async function processBulkUploadJob(jobId) {
+  try {
+    await runBulkUploadJob(jobId);
+  } finally {
+    // Embedded photo buffers are only needed while the job runs.
+    bulkJobEmbeddedImages.delete(String(jobId));
+  }
+}
+
+async function runBulkUploadJob(jobId) {
   const job = await BulkUploadJob.findById(jobId);
 
   if (!job) return;
@@ -2214,14 +3167,21 @@ async function processBulkUploadJob(jobId) {
       ? job.rows
       : [];
 
+    const embeddedByRow =
+      bulkJobEmbeddedImages.get(String(job._id)) ||
+      new Map();
+
     for (let index = 0; index < rows.length; index++) {
-      const excelRowNumber = index + 2;
+      const row = rows[index] || {};
+      const storedRow = Number(row.__excelRow);
+      const excelRowNumber =
+        Number.isFinite(storedRow) && storedRow > 0
+          ? storedRow
+          : index + 2;
 
       if (processedRows.has(excelRowNumber)) {
         continue;
       }
-
-      const row = rows[index] || {};
 
       const getValue = (...keys) => {
         for (const key of keys) {
@@ -2244,6 +3204,8 @@ async function processBulkUploadJob(jobId) {
           excelRowNumber,
           uploadedNames,
           seller,
+          embeddedImages:
+            embeddedByRow.get(excelRowNumber) || [],
         });
       } catch (error) {
         result = {
@@ -2381,20 +3343,29 @@ export const bulkUploadProducts = async (req, res) => {
     const rawRows = XLSX.utils.sheet_to_json(worksheet, {
       defval: "",
       raw: false,
+      // Keep blank rows so sheet row numbers stay aligned with
+      // embedded image anchors.
+      blankrows: true,
     });
 
     const rows = rawRows
-      .filter((row) =>
+      .map((row, index) => ({
+        row,
+        excelRow: index + 2,
+      }))
+      .filter(({ row }) =>
         Object.values(row).some(
           (value) => String(value).trim() !== ""
         )
       )
-      .map((row) => {
+      .map(({ row, excelRow }) => {
         const normalized = {};
 
         Object.entries(row).forEach(([key, value]) => {
           normalized[normalizeExcelHeader(key)] = value;
         });
+
+        normalized.__excelRow = excelRow;
 
         return normalized;
       });
@@ -2420,6 +3391,41 @@ export const bulkUploadProducts = async (req, res) => {
       rows,
       total: rows.length,
     });
+
+    // Photos pasted into Excel cells are not part of the sheet
+    // data, so pull them out of the .xlsx archive and hold them in
+    // memory until this job runs (the queue is in-process).
+    try {
+      const embeddedByRow = extractEmbeddedImagesFromXlsx(
+        req.file.buffer,
+        sheetName
+      );
+
+      if (embeddedByRow.size) {
+        const embeddedBuffers =
+          extractEmbeddedImageBuffers(
+            req.file.buffer,
+            embeddedByRow
+          );
+
+        if (embeddedBuffers.size) {
+          bulkJobEmbeddedImages.set(
+            String(job._id),
+            embeddedBuffers
+          );
+
+          console.log(
+            `EMBEDDED XLSX IMAGES: ${embeddedBuffers.size} row(s) queued for job ${job._id}`
+          );
+        }
+      }
+    } catch (embedError) {
+      // Embedded photos are optional; URL columns still work.
+      console.error(
+        "EMBEDDED IMAGE EXTRACTION FAILED:",
+        embedError
+      );
+    }
 
     scheduleBulkUploadJob(job._id);
 
@@ -2532,6 +3538,293 @@ export const getBulkUploadStatus = async (req, res) => {
       success: false,
       message:
         "Failed to fetch bulk upload status",
+    });
+  }
+};
+
+// ==========================================
+// BULK PRODUCT IMAGES
+// ==========================================
+// Two-step flow used by the supplier dashboard:
+// 1. /bulk-images/upload receives compressed image files and
+//    returns their Cloudinary URLs (path order preserved).
+// 2. /bulk-images/assign attaches those URLs to products owned
+//    by the authenticated supplier.
+
+const CLOUDINARY_CLOUD_NAME =
+  process.env.CLOUDINARY_CLOUD_NAME || "";
+
+const isProductImageUrl = (value) => {
+  if (typeof value !== "string") return false;
+
+  const url = value.trim();
+
+  if (
+    !/^https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\/.+/i.test(
+      url
+    )
+  ) {
+    return false;
+  }
+
+  return CLOUDINARY_CLOUD_NAME
+    ? url.startsWith(
+        `https://res.cloudinary.com/${CLOUDINARY_CLOUD_NAME}/`
+      )
+    : true;
+};
+
+export const uploadBulkImages = async (req, res) => {
+  try {
+    if (!req.user?._id) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+    }
+
+    const files = Array.isArray(req.files) ? req.files : [];
+
+    if (!files.length) {
+      return res.status(400).json({
+        success: false,
+        message: "Please select at least one image",
+      });
+    }
+
+    if (files.length > 10) {
+      return res.status(400).json({
+        success: false,
+        message: "Maximum 10 images per request",
+      });
+    }
+
+    const results = await Promise.all(
+      files.map(async (file, index) => {
+        try {
+          if (
+            !Buffer.isBuffer(file.buffer) ||
+            !file.mimetype?.startsWith("image/")
+          ) {
+            throw new Error("Invalid image file");
+          }
+
+          const url = await uploadToCloudinary(file.buffer);
+
+          if (!isProductImageUrl(url)) {
+            throw new Error(
+              "Cloudinary returned an invalid image URL"
+            );
+          }
+
+          return {
+            index,
+            originalName: file.originalname || "",
+            url,
+          };
+        } catch (error) {
+          return {
+            index,
+            originalName: file.originalname || "",
+            error: error.message || "Image upload failed",
+          };
+        }
+      })
+    );
+
+    const uploaded = results.filter(
+      (result) => result.url
+    ).length;
+
+    return res.status(200).json({
+      success: uploaded > 0,
+      uploaded,
+      failed: results.length - uploaded,
+      results,
+    });
+  } catch (error) {
+    console.error("BULK IMAGE UPLOAD ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to upload images",
+    });
+  }
+};
+
+export const assignBulkImages = async (req, res) => {
+  try {
+    if (!req.user?._id) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+    }
+
+    const assignments = Array.isArray(req.body?.assignments)
+      ? req.body.assignments
+      : [];
+
+    if (!assignments.length) {
+      return res.status(400).json({
+        success: false,
+        message: "No image assignments were provided",
+      });
+    }
+
+    if (assignments.length > 200) {
+      return res.status(400).json({
+        success: false,
+        message: "Maximum 200 products per request",
+      });
+    }
+
+    const normalized = assignments.map((assignment) => ({
+      productId: String(assignment?.productId || ""),
+      incoming: Array.isArray(assignment?.images)
+        ? assignment.images
+        : [],
+    }));
+
+    const validIds = normalized
+      .map((item) => item.productId)
+      .filter((id) => mongoose.Types.ObjectId.isValid(id));
+
+    // Fetch every product in one query instead of one findOne
+    // per assignment.
+    const products = validIds.length
+      ? await Product.find({
+          _id: { $in: validIds },
+          seller: req.user._id,
+        })
+          .select("images")
+          .lean()
+      : [];
+
+    const productMap = new Map(
+      products.map((product) => [
+        String(product._id),
+        product,
+      ])
+    );
+
+    const seenProductIds = new Set();
+    const bulkOperations = [];
+
+    const results = normalized.map(
+      ({ productId, incoming }) => {
+        const fail = (message) => ({
+          productId,
+          success: false,
+          added: 0,
+          skipped: 0,
+          message,
+        });
+
+        if (!mongoose.Types.ObjectId.isValid(productId)) {
+          return fail("Invalid product id");
+        }
+
+        if (seenProductIds.has(productId)) {
+          return fail("Duplicate product id");
+        }
+
+        seenProductIds.add(productId);
+
+        const product = productMap.get(productId);
+
+        if (!product) {
+          return fail("Product not found");
+        }
+
+        const urls = [];
+        const seen = new Set();
+
+        for (const value of incoming) {
+          if (typeof value !== "string") continue;
+
+          const url = value.trim();
+
+          if (
+            !isProductImageUrl(url) ||
+            seen.has(url)
+          ) {
+            continue;
+          }
+
+          seen.add(url);
+          urls.push(url);
+        }
+
+        if (!urls.length) {
+          return fail("No valid image URLs");
+        }
+
+        const existing = Array.isArray(product.images)
+          ? product.images
+          : [];
+
+        const merged = [...existing];
+        let added = 0;
+        let skipped = 0;
+
+        for (const url of urls) {
+          if (
+            merged.length >= MAX_BULK_IMAGES ||
+            merged.includes(url)
+          ) {
+            skipped += 1;
+            continue;
+          }
+
+          merged.push(url);
+          added += 1;
+        }
+
+        if (added > 0) {
+          bulkOperations.push({
+            updateOne: {
+              filter: {
+                _id: product._id,
+                seller: req.user._id,
+              },
+              update: { $set: { images: merged } },
+            },
+          });
+        }
+
+        return {
+          productId,
+          success: true,
+          added,
+          skipped,
+          images: merged,
+        };
+      }
+    );
+
+    if (bulkOperations.length > 0) {
+      await Product.bulkWrite(bulkOperations, {
+        ordered: false,
+      });
+    }
+
+    const updated = results.filter(
+      (result) => result.success
+    ).length;
+
+    return res.status(200).json({
+      success: updated > 0,
+      updated,
+      failed: results.length - updated,
+      results,
+    });
+  } catch (error) {
+    console.error("BULK IMAGE ASSIGN ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to attach images",
     });
   }
 };
