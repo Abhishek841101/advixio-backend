@@ -1,5 +1,8 @@
 import mongoose from "mongoose";
 import zlib from "node:zlib";
+import { promisify } from "node:util";
+
+const gunzipBuffer = promisify(zlib.gunzip);
 import Product from "../models/Product.js";
 import Category from "../models/Category.js";
 import User from "../models/User.js";
@@ -3325,7 +3328,29 @@ export const bulkUploadProducts = async (req, res) => {
       });
     }
 
-    const workbook = XLSX.read(req.file.buffer, {
+    let excelBuffer = req.file.buffer;
+
+    // Browser uploads may be gzip-compressed to save bandwidth.
+    if (
+      Buffer.isBuffer(excelBuffer) &&
+      excelBuffer.length > 2 &&
+      excelBuffer[0] === 0x1f &&
+      excelBuffer[1] === 0x8b
+    ) {
+      try {
+        excelBuffer = await gunzipBuffer(excelBuffer, {
+          maxOutputLength: 150 * 1024 * 1024,
+        });
+      } catch (decompressError) {
+        return res.status(400).json({
+          success: false,
+          message:
+            "Could not read the uploaded Excel file. Please try exporting it again.",
+        });
+      }
+    }
+
+    const workbook = XLSX.read(excelBuffer, {
       type: "buffer",
     });
 
@@ -3397,14 +3422,14 @@ export const bulkUploadProducts = async (req, res) => {
     // memory until this job runs (the queue is in-process).
     try {
       const embeddedByRow = extractEmbeddedImagesFromXlsx(
-        req.file.buffer,
+        excelBuffer,
         sheetName
       );
 
       if (embeddedByRow.size) {
         const embeddedBuffers =
           extractEmbeddedImageBuffers(
-            req.file.buffer,
+            excelBuffer,
             embeddedByRow
           );
 

@@ -1,5 +1,6 @@
 
 import mongoose from "mongoose";
+import { STAFF_ROLES } from "../constants/roles.js";
 
 const adminSchema = new mongoose.Schema(
   {
@@ -26,9 +27,17 @@ const adminSchema = new mongoose.Schema(
 
     role: {
       type: String,
-      enum: ["superadmin"],
+      enum: STAFF_ROLES,
       default: "superadmin",
-      immutable: true,
+      index: true,
+    },
+
+    // Supplier and salesperson accounts belong to one supplier.
+    supplier: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+      index: true,
     },
 
     isActive: {

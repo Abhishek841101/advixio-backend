@@ -1,5 +1,17 @@
 import jwt from "jsonwebtoken";
 import Admin from "../models/Admin.js";
+import { STAFF_ROLES } from "../constants/roles.js";
+
+export const requireAdminRole = (...roles) => (req, res, next) => {
+  const role = req.admin?.role;
+  if (!role || !roles.includes(role)) {
+    return res.status(403).json({
+      success: false,
+      message: "You do not have permission to perform this action.",
+    });
+  }
+  next();
+};
 
 const adminMiddleware = async (req, res, next) => {
   try {
@@ -34,7 +46,7 @@ const adminMiddleware = async (req, res, next) => {
 
     const admin = await Admin.findById(decoded.adminId);
 
-    if (!admin || !admin.isActive || admin.role !== "superadmin") {
+    if (!admin || !admin.isActive || !STAFF_ROLES.includes(admin.role)) {
       return res.status(403).json({
         success: false,
         message: "Admin access is not authorized.",

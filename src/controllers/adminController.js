@@ -2,6 +2,15 @@
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import Admin from "../models/Admin.js";
+import User from "../models/User.js";
+import mongoose from "mongoose";
+import {
+  ROLE_SALESPERSON,
+  ROLE_SUPERADMIN,
+  ROLE_SUPPLIER,
+  STAFF_ROLES,
+  SUPPLIER_SCOPED_ROLES,
+} from "../constants/roles.js";
 
 // ========================================
 // SUPER ADMIN LOGIN
@@ -57,10 +66,10 @@ export const adminLogin = async (req, res) => {
       });
     }
 
-    if (admin.role !== "superadmin") {
+    if (!STAFF_ROLES.includes(admin.role)) {
       return res.status(403).json({
         success: false,
-        message: "Super Admin access required.",
+        message: "Admin access required.",
       });
     }
 
@@ -80,13 +89,14 @@ export const adminLogin = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: "Super Admin login successful.",
+      message: "Admin login successful.",
       token,
       admin: {
         id: admin._id,
         name: admin.name,
         email: admin.email,
         role: admin.role,
+        supplier: admin.supplier || null,
         lastLogin: admin.lastLogin,
       },
     });
@@ -106,7 +116,10 @@ export const adminLogin = async (req, res) => {
 
 export const getAdminProfile = async (req, res) => {
   try {
-    const admin = await Admin.findById(req.admin._id);
+    const admin = await Admin.findById(req.admin._id).populate(
+      "supplier",
+      "name email companyName city state"
+    );
 
     if (!admin) {
       return res.status(404).json({
@@ -122,6 +135,7 @@ export const getAdminProfile = async (req, res) => {
         name: admin.name,
         email: admin.email,
         role: admin.role,
+        supplier: admin.supplier || null,
         isActive: admin.isActive,
         lastLogin: admin.lastLogin,
         createdAt: admin.createdAt,
@@ -195,5 +209,189 @@ export const changeAdminPassword = async (req, res) => {
       success: false,
       message: "Unable to change admin password.",
     });
+  }
+};
+
+
+// ========================================
+// TEAM / ROLE MANAGEMENT (Super Admin only)
+// ========================================
+
+export const listAdminUsers = async (req, res) => {
+  try {
+    if (req.admin?.role !== ROLE_SUPERADMIN) {
+      return res.status(403).json({ success: false, message: "Only superadmin can manage the CRM team." });
+    }
+
+    const admins = await Admin.find({})
+      .select("name email role supplier isActive lastLogin createdAt")
+      .populate("supplier", "name email companyName city state")
+      .sort({ createdAt: -1 })
+      .lean();
+
+    return res.status(200).json({ success: true, data: admins });
+  } catch (error) {
+    console.error("List admin users error:", error);
+    return res.status(500).json({ success: false, message: "Unable to load team members." });
+  }
+};
+
+export const createAdminUser = async (req, res) => {
+  try {
+    if (req.admin?.role !== ROLE_SUPERADMIN) {
+      return res.status(403).json({ success: false, message: "Only superadmin can manage the CRM team." });
+    }
+
+    const name = String(req.body?.name || "").trim();
+    const email = String(req.body?.email || "").toLowerCase().trim();
+    const password = String(req.body?.password || "");
+    const role = String(req.body?.role || ROLE_SALESPERSON).trim();
+
+    if (name.length < 2) {
+      return res.status(400).json({ success: false, message: "Name is required." });
+    }
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ success: false, message: "Valid email is required." });
+    }
+    if (password.length < 8) {
+      return res.status(400).json({ success: false, message: "Password must be at least 8 characters." });
+    }
+    if (!STAFF_ROLES.includes(role)) {
+      return res.status(400).json({ success: false, message: "Invalid role." });
+    }
+
+    let supplierId = null;
+
+    if (SUPPLIER_SCOPED_ROLES.includes(role)) {
+      const supplierValue = String(req.body?.supplier || "").trim();
+      if (!supplierValue || !mongoose.Types.ObjectId.isValid(supplierValue)) {
+        const label = role === ROLE_SUPPLIER ? "supplier account" : "supplier for the sales person";
+        return res.status(400).json({ success: false, message: `Select a ${label}.` });
+      }
+
+      const supplier = await User.findOne({
+        _id: supplierValue,
+        isActive: true,
+      }).select("_id name");
+
+      if (!supplier) {
+        return res.status(404).json({ success: false, message: "Supplier not found." });
+      }
+
+      supplierId = supplier._id;
+    }
+
+    const existing = await Admin.findOne({ email }).lean();
+    if (existing) {
+      return res.status(409).json({ success: false, message: "An admin with this email already exists." });
+    }
+
+    const hashed = await bcrypt.hash(password, 12);
+    const admin = await Admin.create({
+      name,
+      email,
+      password: hashed,
+      role,
+      supplier: supplierId,
+      isActive: true,
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Team member created.",
+      data: {
+        id: admin._id,
+        name: admin.name,
+        email: admin.email,
+        role: admin.role,
+        supplier: supplierId,
+        isActive: admin.isActive,
+      },
+    });
+  } catch (error) {
+    console.error("Create admin user error:", error);
+    return res.status(500).json({ success: false, message: "Unable to create team member." });
+  }
+};
+
+export const updateAdminUser = async (req, res) => {
+  try {
+    if (req.admin?.role !== ROLE_SUPERADMIN) {
+      return res.status(403).json({ success: false, message: "Only superadmin can manage the CRM team." });
+    }
+
+    const { id } = req.params;
+    if (!id) return res.status(400).json({ success: false, message: "Invalid admin ID." });
+
+    const target = await Admin.findById(id);
+    if (!target) {
+      return res.status(404).json({ success: false, message: "Team member not found." });
+    }
+
+    const updates = {};
+
+    if (typeof req.body?.name === "string") updates.name = req.body.name.trim();
+
+    if (typeof req.body?.role === "string") {
+      if (!STAFF_ROLES.includes(req.body.role)) {
+        return res.status(400).json({ success: false, message: "Invalid role." });
+      }
+      if (String(req.admin._id) === String(id) && req.body.role !== ROLE_SUPERADMIN) {
+        return res.status(400).json({ success: false, message: "You cannot change your own superadmin role." });
+      }
+      updates.role = req.body.role;
+    }
+
+    const finalRole = updates.role || target.role;
+
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, "supplier")) {
+      const supplierValue = req.body.supplier;
+      if (supplierValue === null || supplierValue === "") {
+        updates.supplier = null;
+      } else {
+        const value = String(supplierValue).trim();
+        if (!mongoose.Types.ObjectId.isValid(value)) {
+          return res.status(400).json({ success: false, message: "Invalid supplier." });
+        }
+        const supplier = await User.findOne({ _id: value, isActive: true }).select("_id");
+        if (!supplier) {
+          return res.status(404).json({ success: false, message: "Supplier not found." });
+        }
+        updates.supplier = supplier._id;
+      }
+    }
+
+    if (SUPPLIER_SCOPED_ROLES.includes(finalRole)) {
+      const finalSupplier =
+        updates.supplier !== undefined ? updates.supplier : target.supplier;
+      if (!finalSupplier) {
+        return res.status(400).json({ success: false, message: "Select a supplier for this account." });
+      }
+    } else if (finalRole === ROLE_SUPERADMIN) {
+      updates.supplier = null;
+    }
+
+    if (typeof req.body?.isActive === "boolean") {
+      if (String(req.admin._id) === String(id) && req.body.isActive === false) {
+        return res.status(400).json({ success: false, message: "You cannot deactivate your own account." });
+      }
+      updates.isActive = req.body.isActive;
+    }
+
+    if (typeof req.body?.password === "string" && req.body.password.trim()) {
+      if (req.body.password.trim().length < 8) {
+        return res.status(400).json({ success: false, message: "Password must be at least 8 characters." });
+      }
+      updates.password = await bcrypt.hash(req.body.password.trim(), 12);
+    }
+
+    const admin = await Admin.findByIdAndUpdate(id, { $set: updates }, { new: true })
+      .select("name email role supplier isActive lastLogin createdAt")
+      .populate("supplier", "name email companyName city state");
+
+    return res.status(200).json({ success: true, message: "Team member updated.", data: admin });
+  } catch (error) {
+    console.error("Update admin user error:", error);
+    return res.status(500).json({ success: false, message: "Unable to update team member." });
   }
 };
