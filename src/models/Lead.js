@@ -74,7 +74,18 @@ const leadSchema = new mongoose.Schema(
 
     status: {
       type: String,
-      enum: ["new", "contacted", "closed"],
+      enum: [
+        "new",
+        "cnr_1",
+        "cnr_2",
+        "cnr_3",
+        "not_reachable",
+        "switch_off",
+        "details_shared",
+        "office_visit",
+        "interest",
+        "payment_done",
+      ],
       default: "new",
       index: true,
     },

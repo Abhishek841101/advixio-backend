@@ -16,7 +16,18 @@ import {
 
 const gunzipBuffer = promisify(zlib.gunzip);
 
-const STATUSES = ["new", "contacted", "closed"];
+const STATUSES = [
+  "new",
+  "cnr_1",
+  "cnr_2",
+  "cnr_3",
+  "not_reachable",
+  "switch_off",
+  "details_shared",
+  "office_visit",
+  "interest",
+  "payment_done",
+];
 const MAX_BULK_LEADS = 1000;
 
 const isStaff = (role) => STAFF_ROLES.includes(role);
@@ -275,7 +286,7 @@ export const getAllLeadsForAdmin = async (req, res) => {
 
     const statsFilter = { ...leadFilter(admin) };
 
-    const [leads, filteredTotal, total, newCount, contactedCount, closedCount] = await Promise.all([
+    const [leads, filteredTotal, total, newCount, interestCount, paymentDoneCount] = await Promise.all([
       populateLead(Lead.find(filter))
         .sort({ lastActivityAt: -1, createdAt: -1, _id: -1 })
         .skip((page - 1) * limit)
@@ -285,8 +296,8 @@ export const getAllLeadsForAdmin = async (req, res) => {
       Lead.countDocuments(filter),
       Lead.countDocuments(statsFilter),
       Lead.countDocuments({ ...statsFilter, status: "new" }),
-      Lead.countDocuments({ ...statsFilter, status: "contacted" }),
-      Lead.countDocuments({ ...statsFilter, status: "closed" }),
+      Lead.countDocuments({ ...statsFilter, status: "interest" }),
+      Lead.countDocuments({ ...statsFilter, status: "payment_done" }),
     ]);
 
     const totalPages = Math.ceil(filteredTotal / limit) || 1;
@@ -296,7 +307,7 @@ export const getAllLeadsForAdmin = async (req, res) => {
       message: "Leads fetched successfully.",
       count: leads.length,
       data: leads.map(shapeLead),
-      stats: { total, new: newCount, contacted: contactedCount, closed: closedCount },
+      stats: { total, new: newCount, interest: interestCount, paymentDone: paymentDoneCount },
       pagination: {
         total: filteredTotal,
         page,
