@@ -58,6 +58,20 @@ const leadSchema = new mongoose.Schema(
       default: "",
     },
 
+    city: {
+      type: String,
+      trim: true,
+      maxlength: 100,
+      default: "",
+    },
+
+    productName: {
+      type: String,
+      trim: true,
+      maxlength: 150,
+      default: "",
+    },
+
     budget: {
       type: Number,
       default: null,

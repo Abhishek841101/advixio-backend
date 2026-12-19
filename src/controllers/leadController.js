@@ -167,6 +167,8 @@ export const createLead = async (req, res) => {
       buyerPhone,
       source,
       quantity,
+      city,
+      productName,
       budget,
       message,
       supplier,
@@ -187,6 +189,8 @@ export const createLead = async (req, res) => {
 
     const leadSource = String(source || "Manual").trim().slice(0, 60) || "Manual";
     const cleanQuantity = String(quantity || "").trim().slice(0, 100);
+    const cleanCity = String(city || "").trim().slice(0, 100);
+    const cleanProductName = String(productName || "").trim().slice(0, 150);
     const cleanMessage = String(message || "").trim().slice(0, 3000);
     const parsedBudget = parseBudget(budget);
 
@@ -225,6 +229,8 @@ export const createLead = async (req, res) => {
       supplier: supplierId,
       source: leadSource,
       quantity: cleanQuantity,
+      city: cleanCity,
+      productName: cleanProductName,
       budget: parsedBudget.amount,
       message: cleanMessage,
       status: "new",
@@ -279,6 +285,8 @@ export const getAllLeadsForAdmin = async (req, res) => {
         { buyerName: regex },
         { buyerPhone: regex },
         { quantity: regex },
+        { city: regex },
+        { productName: regex },
         { source: regex },
         { message: regex },
       ];
@@ -640,6 +648,27 @@ export const bulkUploadLeads = async (req, res) => {
           ""
       ).trim();
 
+      const city = String(
+        normalized.city ||
+          normalized.cityname ||
+          normalized.location ||
+          normalized.town ||
+          ""
+      )
+        .trim()
+        .slice(0, 100);
+
+      const productName = String(
+        normalized.productname ||
+          normalized.product ||
+          normalized.itemname ||
+          normalized.item ||
+          normalized.servicename ||
+          ""
+      )
+        .trim()
+        .slice(0, 150);
+
       const budgetValue = String(normalized.budget || "").trim();
       const parsedBudget = parseBudget(budgetValue);
       const phoneKey = normalizePhoneKey(buyerPhone);
@@ -673,6 +702,8 @@ export const bulkUploadLeads = async (req, res) => {
         phoneKey,
         source: "Excel",
         quantity: String(normalized.quantity || normalized.qty || "").trim().slice(0, 100),
+        city,
+        productName,
         budget: parsedBudget.amount,
         message: String(
           normalized.message ||
@@ -761,10 +792,20 @@ export const bulkUploadLeads = async (req, res) => {
 export const downloadLeadTemplate = async (req, res) => {
   try {
     const worksheet = XLSX.utils.aoa_to_sheet([
-      ["Buyer Name", "Mobile Number", "Quantity", "Budget", "Requirement / Notes"],
+      [
+        "Buyer Name",
+        "Mobile Number",
+        "City",
+        "Product Name",
+        "Quantity",
+        "Budget",
+        "Requirement / Notes",
+      ],
       [
         "Rahul Sharma",
         "9876543210",
+        "Nagpur",
+        "Playground Equipment",
         "2 pieces",
         500000,
         "Interested in playground equipment.",
