@@ -116,6 +116,39 @@ export const adminLogin = async (req, res) => {
 
 export const getAdminProfile = async (req, res) => {
   try {
+    // Marketplace supplier accessing CRM via user token.
+    if (req.admin?.isMarketplaceUser) {
+      const user = await User.findById(req.admin._id).select(
+        "_id name email companyName isActive createdAt"
+      );
+
+      if (!user || !user.isActive) {
+        return res.status(404).json({
+          success: false,
+          message: "Account not found.",
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        admin: {
+          id: user._id,
+          name: user.companyName || user.name || "Supplier",
+          email: user.email || "",
+          role: "supplier",
+          supplier: {
+            _id: user._id,
+            name: user.name || "",
+            companyName: user.companyName || "",
+          },
+          isActive: true,
+          lastLogin: null,
+          createdAt: user.createdAt,
+          isMarketplaceUser: true,
+        },
+      });
+    }
+
     const admin = await Admin.findById(req.admin._id).populate(
       "supplier",
       "name email companyName city state"
