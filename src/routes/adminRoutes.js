@@ -70,7 +70,7 @@ router.get("/settings", adminMiddleware, requireAdminRole("superadmin"), getAdmi
 router.put("/settings", adminMiddleware, requireAdminRole("superadmin"), updateAdminSettings);
 
 // Team / role management
-router.get("/team", adminMiddleware, requireAdminRole("superadmin"), listAdminUsers);
+router.get("/team", adminMiddleware, requireAdminRole("superadmin", "supplier"), listAdminUsers);
 router.post("/team", adminMiddleware, requireAdminRole("superadmin"), createAdminUser);
 router.patch("/team/:id", adminMiddleware, requireAdminRole("superadmin"), updateAdminUser);
 

@@ -252,11 +252,22 @@ export const changeAdminPassword = async (req, res) => {
 
 export const listAdminUsers = async (req, res) => {
   try {
-    if (req.admin?.role !== ROLE_SUPERADMIN) {
-      return res.status(403).json({ success: false, message: "Only superadmin can manage the CRM team." });
+    const role = req.admin?.role;
+    const isSuperadmin = role === ROLE_SUPERADMIN;
+    const isSupplier = role === ROLE_SUPPLIER;
+    const supplierId = req.admin?.supplier?._id || req.admin?.supplier || null;
+
+    if (!isSuperadmin && !isSupplier) {
+      return res.status(403).json({ success: false, message: "You do not have permission to view team members." });
     }
 
-    const admins = await Admin.find({})
+    if (isSupplier && !supplierId) {
+      return res.status(400).json({ success: false, message: "Supplier account is not linked to a supplier." });
+    }
+
+    const filter = isSuperadmin ? {} : { supplier: supplierId, role: ROLE_SALESPERSON, isActive: true };
+
+    const admins = await Admin.find(filter)
       .select("name email role supplier isActive lastLogin createdAt")
       .populate("supplier", "name email companyName city state")
       .sort({ createdAt: -1 })

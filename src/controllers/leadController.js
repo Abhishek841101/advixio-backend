@@ -272,11 +272,23 @@ export const getAllLeadsForAdmin = async (req, res) => {
     const search = String(req.query.search || "").trim();
     const status = String(req.query.status || "all").trim().toLowerCase();
     const source = String(req.query.source || "all").trim();
+    const assignedTo = String(req.query.assignedTo || "all").trim();
 
     const filter = { ...leadFilter(admin) };
 
     if (STATUSES.includes(status)) filter.status = status;
     if (source && source !== "all") filter.source = source;
+    if (assignedTo === "unassigned") {
+      filter.assignedTo = null;
+    } else if (assignedTo && assignedTo !== "all") {
+      if (!mongoose.Types.ObjectId.isValid(assignedTo)) {
+        return res.status(400).json({ success: false, message: "Invalid assignee filter." });
+      }
+      // Salesperson scope is already locked to self; only superadmin/supplier can filter.
+      if (admin.role !== ROLE_SALESPERSON) {
+        filter.assignedTo = assignedTo;
+      }
+    }
 
     if (search) {
       const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
