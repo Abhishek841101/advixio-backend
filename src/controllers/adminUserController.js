@@ -249,6 +249,18 @@ export const updateAdminUser = async (req, res) => {
       }
     }
 
+    const existing = await User.findById(id).select("companyName city state");
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        message: "User not found.",
+      });
+    }
+
+    const oldCompanyName = String(existing.companyName || "").trim();
+    const oldCity = String(existing.city || "").trim();
+    const oldState = String(existing.state || "").trim();
+
     const user = await User.findByIdAndUpdate(
       id,
       { $set: updates },
@@ -263,6 +275,60 @@ export const updateAdminUser = async (req, res) => {
         success: false,
         message: "User not found.",
       });
+    }
+
+    // Sync stale product snapshots when admin edits supplier profile fields.
+    try {
+      const newCompanyName = String(user.companyName || "").trim();
+      const newCity = String(user.city || "").trim();
+      const newState = String(user.state || "").trim();
+
+      if (updates.companyName !== undefined && newCompanyName !== oldCompanyName) {
+        await Product.updateMany(
+          {
+            seller: user._id,
+            $or: [
+              { companyName: oldCompanyName },
+              { companyName: "" },
+              { companyName: null },
+              { companyName: { $exists: false } },
+            ],
+          },
+          { $set: { companyName: newCompanyName } }
+        );
+      }
+
+      if (updates.city !== undefined && newCity !== oldCity) {
+        await Product.updateMany(
+          {
+            seller: user._id,
+            $or: [
+              { "location.city": oldCity },
+              { "location.city": "" },
+              { "location.city": null },
+              { "location.city": { $exists: false } },
+            ],
+          },
+          { $set: { "location.city": newCity } }
+        );
+      }
+
+      if (updates.state !== undefined && newState !== oldState) {
+        await Product.updateMany(
+          {
+            seller: user._id,
+            $or: [
+              { "location.state": oldState },
+              { "location.state": "" },
+              { "location.state": null },
+              { "location.state": { $exists: false } },
+            ],
+          },
+          { $set: { "location.state": newState } }
+        );
+      }
+    } catch (syncError) {
+      console.error("Admin product profile sync error:", syncError);
     }
 
     return res.status(200).json({

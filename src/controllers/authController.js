@@ -1,6 +1,7 @@
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import User from "../models/User.js";
+import Product from "../models/Product.js";
 import cloudinary from "../config/cloudinary.js";
 
 
@@ -342,6 +343,10 @@ export const updateProfile = async (req, res) => {
     // UPDATE USER
     // =====================================
 
+    const oldCompanyName = String(req.user.companyName || "").trim();
+    const oldCity = String(req.user.city || "").trim();
+    const oldState = String(req.user.state || "").trim();
+
     const user = await User.findByIdAndUpdate(
       req.user._id,
       { $set: updates },
@@ -356,6 +361,61 @@ export const updateProfile = async (req, res) => {
         success: false,
         message: "User not found",
       });
+    }
+
+    // Keep existing product snapshots in sync with the supplier profile.
+    // This prevents old company name/city from showing on product pages/cards.
+    try {
+      const newCompanyName = String(user.companyName || "").trim();
+      const newCity = String(user.city || "").trim();
+      const newState = String(user.state || "").trim();
+
+      if (updates.companyName !== undefined && newCompanyName !== oldCompanyName) {
+        await Product.updateMany(
+          {
+            seller: user._id,
+            $or: [
+              { companyName: oldCompanyName },
+              { companyName: "" },
+              { companyName: null },
+              { companyName: { $exists: false } },
+            ],
+          },
+          { $set: { companyName: newCompanyName } }
+        );
+      }
+
+      if (updates.city !== undefined && newCity !== oldCity) {
+        await Product.updateMany(
+          {
+            seller: user._id,
+            $or: [
+              { "location.city": oldCity },
+              { "location.city": "" },
+              { "location.city": null },
+              { "location.city": { $exists: false } },
+            ],
+          },
+          { $set: { "location.city": newCity } }
+        );
+      }
+
+      if (updates.state !== undefined && newState !== oldState) {
+        await Product.updateMany(
+          {
+            seller: user._id,
+            $or: [
+              { "location.state": oldState },
+              { "location.state": "" },
+              { "location.state": null },
+              { "location.state": { $exists: false } },
+            ],
+          },
+          { $set: { "location.state": newState } }
+        );
+      }
+    } catch (syncError) {
+      console.error("Product profile sync error:", syncError);
     }
 
     return res.status(200).json({
