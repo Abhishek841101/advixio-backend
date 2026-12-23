@@ -200,10 +200,10 @@ export const changeAdminPassword = async (req, res) => {
       });
     }
 
-    if (newPassword.length < 12) {
+    if (newPassword.length < 8) {
       return res.status(400).json({
         success: false,
-        message: "New password must be at least 12 characters long.",
+        message: "New password must be at least 8 characters long.",
       });
     }
 
@@ -364,8 +364,8 @@ export const createAdminUser = async (req, res) => {
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return res.status(400).json({ success: false, message: "Valid email is required." });
     }
-    if (password.length < 12) {
-      return res.status(400).json({ success: false, message: "Password must be at least 12 characters." });
+    if (password.length < 8) {
+      return res.status(400).json({ success: false, message: "Password must be at least 8 characters." });
     }
     if (!MANAGEABLE_ROLES.includes(role)) {
       return res.status(400).json({
@@ -502,8 +502,8 @@ export const updateAdminUser = async (req, res) => {
     }
 
     if (typeof req.body?.password === "string" && req.body.password.trim()) {
-      if (req.body.password.trim().length < 12) {
-        return res.status(400).json({ success: false, message: "Password must be at least 12 characters." });
+      if (req.body.password.trim().length < 8) {
+        return res.status(400).json({ success: false, message: "Password must be at least 8 characters." });
       }
       updates.password = await bcrypt.hash(req.body.password.trim(), 12);
     }

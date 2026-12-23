@@ -32,7 +32,7 @@ const createSuperAdmin = async () => {
 
   const name = await askText("Name: ");
   const email = (await askText("Email: ")).toLowerCase().trim();
-  const password = await askHidden("Password (min 12 characters): ");
+  const password = await askHidden("Password (min 8 characters): ");
   const confirmPassword = await askHidden("Confirm password: ");
 
   if (name.length < 2) {
@@ -43,8 +43,8 @@ const createSuperAdmin = async () => {
     throw new Error("Enter a valid email address.");
   }
 
-  if (password.length < 12) {
-    throw new Error("Password must be at least 12 characters.");
+  if (password.length < 8) {
+    throw new Error("Password must be at least 8 characters.");
   }
 
   if (password !== confirmPassword) {

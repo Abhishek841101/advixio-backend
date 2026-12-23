@@ -18,15 +18,15 @@ const resetSuperAdminPassword = async () => {
   console.log("MongoDB connected.");
 
   const email = (await askText("Superadmin email: ")).toLowerCase().trim();
-  const password = await askHidden("New password (min 12 characters): ");
+  const password = await askHidden("New password (min 8 characters): ");
   const confirmPassword = await askHidden("Confirm new password: ");
 
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error("Enter a valid email address.");
   }
 
-  if (password.length < 12) {
-    throw new Error("Password must be at least 12 characters.");
+  if (password.length < 8) {
+    throw new Error("Password must be at least 8 characters.");
   }
 
   if (password !== confirmPassword) {
