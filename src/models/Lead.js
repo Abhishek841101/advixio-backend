@@ -161,6 +161,5 @@ leadSchema.index({ source: 1, createdAt: -1 });
 leadSchema.index({ assignedTo: 1, lastActivityAt: -1 });
 leadSchema.index({ lastActivityAt: -1, createdAt: -1 });
 leadSchema.index({ priority: 1, lastActivityAt: -1 });
-leadSchema.index({ followUpAt: 1 });
 
 export default mongoose.models.Lead || mongoose.model("Lead", leadSchema);
