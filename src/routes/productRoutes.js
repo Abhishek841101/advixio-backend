@@ -29,7 +29,7 @@ router.post(
   (req, res, next) => {
     bulkExcelUpload.single("file")(req, res, (error) => {
       if (error) {
-        return res.status(400).json({
+        return res.status(error.code === "LIMIT_FILE_SIZE" ? 413 : 400).json({
           success: false,
           message:
             error.code === "LIMIT_FILE_SIZE"

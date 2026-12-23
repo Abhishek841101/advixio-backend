@@ -128,6 +128,19 @@ const leadSchema = new mongoose.Schema(
       default: null,
     },
 
+    priority: {
+      type: String,
+      enum: ["hot", "warm", "cold"],
+      default: null,
+      index: true,
+    },
+
+    followUpAt: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+
     notes: {
       type: [noteSchema],
       default: [],
@@ -147,5 +160,7 @@ const leadSchema = new mongoose.Schema(
 leadSchema.index({ source: 1, createdAt: -1 });
 leadSchema.index({ assignedTo: 1, lastActivityAt: -1 });
 leadSchema.index({ lastActivityAt: -1, createdAt: -1 });
+leadSchema.index({ priority: 1, lastActivityAt: -1 });
+leadSchema.index({ followUpAt: 1 });
 
 export default mongoose.models.Lead || mongoose.model("Lead", leadSchema);

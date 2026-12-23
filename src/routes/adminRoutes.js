@@ -6,6 +6,7 @@ import {
   getAdminProfile,
   changeAdminPassword,
   listAdminUsers,
+  listEmployeeOptions,
   createAdminUser,
   updateAdminUser,
 } from "../controllers/adminController.js";
@@ -26,52 +27,66 @@ import {
 } from "../controllers/settingController.js";
 
 import adminMiddleware, { requireAdminRole } from "../middleware/adminMiddleware.js";
+import {
+  adminLoginLimiter,
+  adminPasswordChangeLimiter,
+} from "../middleware/rateLimitMiddleware.js";
+import { ROLE_SUPERADMIN, ROLE_SUPPLIER } from "../constants/roles.js";
 
 const router = express.Router();
 
-// Public route
-router.post("/login", adminLogin);
+// Public route (rate-limited)
+router.post("/login", adminLoginLimiter, adminLogin);
 
 // Protected admin profile routes
 router.get("/me", adminMiddleware, getAdminProfile);
 
 router.put(
   "/change-password",
+  adminPasswordChangeLimiter,
   adminMiddleware,
   changeAdminPassword
 );
 
 // User management routes
-router.get("/users", adminMiddleware, requireAdminRole("superadmin"), getAdminUsers);
+router.get("/users", adminMiddleware, requireAdminRole(ROLE_SUPERADMIN), getAdminUsers);
 
-router.get("/users/:id", adminMiddleware, requireAdminRole("superadmin"), getAdminUserById);
+router.get("/users/:id", adminMiddleware, requireAdminRole(ROLE_SUPERADMIN), getAdminUserById);
 
-router.put("/users/:id", adminMiddleware, requireAdminRole("superadmin"), updateSupplierUser);
+router.put("/users/:id", adminMiddleware, requireAdminRole(ROLE_SUPERADMIN), updateSupplierUser);
 
 router.patch(
   "/users/:id/status",
   adminMiddleware,
-  requireAdminRole("superadmin"),
+  requireAdminRole(ROLE_SUPERADMIN),
   updateAdminUserStatus
 );
 
 // Admin product management
-router.get("/products/stats", adminMiddleware, requireAdminRole("superadmin"), getAdminProductStats);
-router.get("/products", adminMiddleware, requireAdminRole("superadmin"), getAdminProducts);
+router.get("/products/stats", adminMiddleware, requireAdminRole(ROLE_SUPERADMIN), getAdminProductStats);
+router.get("/products", adminMiddleware, requireAdminRole(ROLE_SUPERADMIN), getAdminProducts);
 router.patch(
   "/products/:id/status",
   adminMiddleware,
-  requireAdminRole("superadmin"),
+  requireAdminRole(ROLE_SUPERADMIN),
   updateAdminProductStatus
 );
 
 // Site settings (WhatsApp / contact number)
-router.get("/settings", adminMiddleware, requireAdminRole("superadmin"), getAdminSettings);
-router.put("/settings", adminMiddleware, requireAdminRole("superadmin"), updateAdminSettings);
+router.get("/settings", adminMiddleware, requireAdminRole(ROLE_SUPERADMIN), getAdminSettings);
+router.put("/settings", adminMiddleware, requireAdminRole(ROLE_SUPERADMIN), updateAdminSettings);
 
-// Team / role management
-router.get("/team", adminMiddleware, requireAdminRole("superadmin", "supplier"), listAdminUsers);
-router.post("/team", adminMiddleware, requireAdminRole("superadmin"), createAdminUser);
-router.patch("/team/:id", adminMiddleware, requireAdminRole("superadmin"), updateAdminUser);
+// Employee names for lead filtering (superadmin sees all, supplier sees own salespeople)
+router.get(
+  "/employees",
+  adminMiddleware,
+  requireAdminRole(ROLE_SUPERADMIN, ROLE_SUPPLIER),
+  listEmployeeOptions
+);
+
+// Team / role management (superadmin only)
+router.get("/team", adminMiddleware, requireAdminRole(ROLE_SUPERADMIN), listAdminUsers);
+router.post("/team", adminMiddleware, requireAdminRole(ROLE_SUPERADMIN), createAdminUser);
+router.patch("/team/:id", adminMiddleware, requireAdminRole(ROLE_SUPERADMIN), updateAdminUser);
 
 export default router;

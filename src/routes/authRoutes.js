@@ -11,12 +11,16 @@ import {
 
 import protect from "../middleware/authMiddleware.js";
 import upload from "../middleware/uploadMiddleware.js";
+import {
+  adminPasswordChangeLimiter,
+  authLoginLimiter,
+} from "../middleware/rateLimitMiddleware.js";
 
 const router = express.Router();
 
 // Public routes
 router.post("/register", register);
-router.post("/login", login);
+router.post("/login", authLoginLimiter, login);
 
 // Protected profile routes
 router.get("/profile", protect, getProfile);
@@ -28,6 +32,6 @@ router.put(
   updateProfile
 );
 
-router.put("/change-password", protect, changePassword);
+router.put("/change-password", adminPasswordChangeLimiter, protect, changePassword);
 
 export default router;

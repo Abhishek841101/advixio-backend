@@ -1,7 +1,8 @@
 import jwt from "jsonwebtoken";
 import Admin from "../models/Admin.js";
 import User from "../models/User.js";
-import { STAFF_ROLES } from "../constants/roles.js";
+import Product from "../models/Product.js";
+import { ROLE_SUPPLIER, STAFF_ROLES } from "../constants/roles.js";
 
 export const requireAdminRole = (...roles) => (req, res, next) => {
   const role = req.admin?.role;
@@ -56,13 +57,22 @@ const adminMiddleware = async (req, res, next) => {
           );
 
           if (user && user.isActive) {
+            // Only real marketplace suppliers (users with listed products) get CRM access.
+            const hasProducts = await Product.exists({ seller: user._id });
+            if (!hasProducts) {
+              return res.status(403).json({
+                success: false,
+                message: "Supplier account with listed products is required for CRM access.",
+              });
+            }
+
             req.admin = {
               _id: user._id,
               id: user._id,
               name: user.name || "Supplier",
               email: user.email || "",
               companyName: user.companyName || "",
-              role: "supplier",
+              role: ROLE_SUPPLIER,
               supplier: user._id,
               isActive: true,
               isMarketplaceUser: true,

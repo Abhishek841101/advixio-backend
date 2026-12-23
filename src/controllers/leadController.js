@@ -28,6 +28,7 @@ const STATUSES = [
   "interest",
   "payment_done",
 ];
+const PRIORITIES = ["hot", "warm", "cold"];
 const MAX_BULK_LEADS = 1000;
 
 const isStaff = (role) => STAFF_ROLES.includes(role);
@@ -60,12 +61,20 @@ const sanitizeNote = (note = {}) => ({
   createdAt: note.createdAt || null,
 });
 
-const shapeLead = (lead) => {
+const shapeLead = (lead, admin) => {
   if (!lead) return lead;
-  return {
+  const shaped = {
     ...lead,
     notes: Array.isArray(lead.notes) ? lead.notes.map(sanitizeNote) : [],
   };
+
+  // Follow-up/priority features are hidden from supplier accounts.
+  if (admin?.role === ROLE_SUPPLIER) {
+    delete shaped.priority;
+    delete shaped.followUpAt;
+  }
+
+  return shaped;
 };
 
 const normalizePhoneKey = (value) => {
@@ -106,6 +115,34 @@ const readExcelBuffer = async (buffer) => {
     return gunzipBuffer(buffer, { maxOutputLength: 50 * 1024 * 1024 });
   }
   return buffer;
+};
+
+const followUpDayBounds = () => {
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  const next = new Date(start);
+  next.setDate(next.getDate() + 1);
+  return { start, next };
+};
+
+const parseFollowUpAt = (value) => {
+  if (value === null || value === undefined || value === "") {
+    return { date: null };
+  }
+
+  const raw = String(value).trim();
+  if (!raw) return { date: null };
+
+  // Date-only input (YYYY-MM-DD) is interpreted in server local time.
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(raw)
+    ? new Date(`${raw}T00:00:00`)
+    : new Date(raw);
+
+  if (!Number.isFinite(date.getTime())) {
+    return { error: "Enter a valid follow-up date." };
+  }
+
+  return { date };
 };
 
 const populateLead = (query) =>
@@ -246,7 +283,7 @@ export const createLead = async (req, res) => {
     return res.status(201).json({
       success: true,
       message: "Lead created successfully.",
-      data: shapeLead(populated),
+      data: shapeLead(populated, admin),
     });
   } catch (error) {
     console.error("Create lead error:", error);
@@ -273,6 +310,8 @@ export const getAllLeadsForAdmin = async (req, res) => {
     const status = String(req.query.status || "all").trim().toLowerCase();
     const source = String(req.query.source || "all").trim();
     const assignedTo = String(req.query.assignedTo || "all").trim();
+    const priority = String(req.query.priority || "all").trim().toLowerCase();
+    const followUp = String(req.query.followUp || "all").trim().toLowerCase();
 
     const filter = { ...leadFilter(admin) };
 
@@ -288,6 +327,17 @@ export const getAllLeadsForAdmin = async (req, res) => {
       if (admin.role !== ROLE_SALESPERSON) {
         filter.assignedTo = assignedTo;
       }
+    }
+
+    // Priority/follow-up features are superadmin + salesperson only.
+    if (admin.role !== ROLE_SUPPLIER) {
+      if (PRIORITIES.includes(priority)) filter.priority = priority;
+
+      const { start, next } = followUpDayBounds();
+      if (followUp === "overdue") filter.followUpAt = { $lt: start };
+      if (followUp === "today") filter.followUpAt = { $gte: start, $lt: next };
+      if (followUp === "upcoming") filter.followUpAt = { $gte: next };
+      if (followUp === "none") filter.followUpAt = null;
     }
 
     if (search) {
@@ -326,7 +376,7 @@ export const getAllLeadsForAdmin = async (req, res) => {
       success: true,
       message: "Leads fetched successfully.",
       count: leads.length,
-      data: leads.map(shapeLead),
+      data: leads.map((lead) => shapeLead(lead, admin)),
       stats: { total, new: newCount, interest: interestCount, paymentDone: paymentDoneCount },
       pagination: {
         total: filteredTotal,
@@ -369,7 +419,7 @@ export const getLeadById = async (req, res) => {
       return res.status(404).json({ success: false, message: "Lead not found." });
     }
 
-    return res.status(200).json({ success: true, data: shapeLead(lead) });
+    return res.status(200).json({ success: true, data: shapeLead(lead, admin) });
   } catch (error) {
     console.error("Get lead detail error:", error);
     return res.status(500).json({ success: false, message: "Unable to load lead." });
@@ -417,7 +467,7 @@ export const updateLeadStatus = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: "Lead status updated.",
-      data: shapeLead(lead),
+      data: shapeLead(lead, admin),
     });
   } catch (error) {
     console.error("Update lead status error:", error);
@@ -472,7 +522,7 @@ export const assignLead = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: assignee.id ? "Lead assigned." : "Lead unassigned.",
-      data: shapeLead(lead),
+      data: shapeLead(lead, admin),
     });
   } catch (error) {
     console.error("Assign lead error:", error);
@@ -527,10 +577,253 @@ export const addLeadNote = async (req, res) => {
       return res.status(404).json({ success: false, message: "Lead not found." });
     }
 
-    return res.status(201).json({ success: true, message: "Note added.", data: shapeLead(lead) });
+    return res.status(201).json({
+      success: true,
+      message: "Note added.",
+      data: shapeLead(lead, admin),
+    });
   } catch (error) {
     console.error("Add lead note error:", error);
     return res.status(500).json({ success: false, message: "Unable to add note." });
+  }
+};
+
+/* =====================================================
+   EDIT LEAD (superadmin only)
+   PATCH /api/leads/:id
+===================================================== */
+
+export const updateLead = async (req, res) => {
+  try {
+    const admin = req.admin;
+    const { id } = req.params;
+
+    if (!canAssign(admin?.role)) {
+      return res.status(403).json({ success: false, message: "Only superadmin can edit leads." });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: "Invalid lead ID." });
+    }
+
+    const currentLead = await Lead.findById(id).lean();
+    if (!currentLead) {
+      return res.status(404).json({ success: false, message: "Lead not found." });
+    }
+
+    const body = req.body || {};
+    const updates = {};
+
+    if (Object.prototype.hasOwnProperty.call(body, "buyerName")) {
+      const name = String(body.buyerName || "").trim();
+      if (name.length < 2 || name.length > 100) {
+        return res.status(400).json({ success: false, message: "Please enter a valid full name." });
+      }
+      updates.buyerName = name;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(body, "buyerPhone")) {
+      const phone = String(body.buyerPhone || "").trim();
+      const phoneDigits = phone.replace(/\D/g, "");
+      if (phoneDigits.length < 10 || phoneDigits.length > 15) {
+        return res.status(400).json({ success: false, message: "Please enter a valid mobile number." });
+      }
+      updates.buyerPhone = phone;
+      updates.phoneKey = normalizePhoneKey(phone);
+    }
+
+    if (Object.prototype.hasOwnProperty.call(body, "source")) {
+      updates.source = String(body.source || "Manual").trim().slice(0, 60) || "Manual";
+    }
+
+    if (Object.prototype.hasOwnProperty.call(body, "quantity")) {
+      updates.quantity = String(body.quantity || "").trim().slice(0, 100);
+    }
+
+    if (Object.prototype.hasOwnProperty.call(body, "city")) {
+      updates.city = String(body.city || "").trim().slice(0, 100);
+    }
+
+    if (Object.prototype.hasOwnProperty.call(body, "productName")) {
+      updates.productName = String(body.productName || "").trim().slice(0, 150);
+    }
+
+    if (Object.prototype.hasOwnProperty.call(body, "message")) {
+      updates.message = String(body.message || "").trim().slice(0, 3000);
+    }
+
+    if (Object.prototype.hasOwnProperty.call(body, "budget")) {
+      const parsedBudget = parseBudget(body.budget);
+      if (parsedBudget.error) {
+        return res.status(400).json({ success: false, message: parsedBudget.error });
+      }
+      updates.budget = parsedBudget.amount;
+    }
+
+    let effectiveSupplierId = currentLead.supplier
+      ? String(currentLead.supplier)
+      : null;
+
+    if (Object.prototype.hasOwnProperty.call(body, "supplier")) {
+      const supplier = body.supplier;
+      if (supplier === null || supplier === undefined || supplier === "") {
+        effectiveSupplierId = null;
+        updates.supplier = null;
+      } else {
+        if (!mongoose.Types.ObjectId.isValid(String(supplier))) {
+          return res.status(400).json({ success: false, message: "Invalid supplier." });
+        }
+        const supplierDoc = await User.findOne({ _id: supplier, isActive: true }).select("_id");
+        if (!supplierDoc) {
+          return res.status(404).json({ success: false, message: "Supplier not found." });
+        }
+        effectiveSupplierId = String(supplierDoc._id);
+        updates.supplier = supplierDoc._id;
+      }
+    }
+
+    const supplierChanged =
+      effectiveSupplierId !== (currentLead.supplier ? String(currentLead.supplier) : null);
+
+    if (Object.prototype.hasOwnProperty.call(body, "assignedTo")) {
+      const assignee = await resolveAssignee(body.assignedTo, effectiveSupplierId);
+      if (assignee.error) {
+        return res.status(400).json({ success: false, message: assignee.error });
+      }
+      updates.assignedTo = assignee.id;
+      updates.assignedBy = assignee.id ? admin._id : null;
+      updates.assignedAt = assignee.id ? new Date() : null;
+    } else if (supplierChanged && currentLead.assignedTo) {
+      // Clear an assignment that no longer belongs to the lead's supplier.
+      const assignee = await Admin.findOne({
+        _id: currentLead.assignedTo,
+        isActive: true,
+        role: { $in: ASSIGNABLE_ROLES },
+      }).select("_id supplier");
+
+      if (!assignee || !effectiveSupplierId || String(assignee.supplier) !== effectiveSupplierId) {
+        updates.assignedTo = null;
+        updates.assignedBy = null;
+        updates.assignedAt = null;
+      }
+    }
+
+    updates.lastActivityAt = new Date();
+
+    const lead = await populateLead(
+      Lead.findByIdAndUpdate(id, { $set: updates }, { new: true, runValidators: true })
+    ).lean();
+
+    return res.status(200).json({
+      success: true,
+      message: "Lead updated successfully.",
+      data: shapeLead(lead, admin),
+    });
+  } catch (error) {
+    console.error("Update lead error:", error);
+    return res.status(500).json({ success: false, message: "Unable to update lead." });
+  }
+};
+
+/* =====================================================
+   DELETE LEAD (superadmin only)
+   DELETE /api/leads/:id
+===================================================== */
+
+export const deleteLead = async (req, res) => {
+  try {
+    const admin = req.admin;
+    const { id } = req.params;
+
+    if (!canAssign(admin?.role)) {
+      return res.status(403).json({ success: false, message: "Only superadmin can delete leads." });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: "Invalid lead ID." });
+    }
+
+    const lead = await Lead.findByIdAndDelete(id).lean();
+    if (!lead) {
+      return res.status(404).json({ success: false, message: "Lead not found." });
+    }
+
+    return res.status(200).json({ success: true, message: "Lead deleted successfully." });
+  } catch (error) {
+    console.error("Delete lead error:", error);
+    return res.status(500).json({ success: false, message: "Unable to delete lead." });
+  }
+};
+
+/* =====================================================
+   UPDATE PLAN (priority + follow-up; superadmin + salesperson)
+   PATCH /api/leads/:id/plan
+===================================================== */
+
+export const updateLeadPlan = async (req, res) => {
+  try {
+    const admin = req.admin;
+    const { id } = req.params;
+    const body = req.body || {};
+
+    if (!canEditStatus(admin?.role)) {
+      return res.status(403).json({
+        success: false,
+        message: "Supplier accounts are read-only. Only superadmin/salesperson can update priority and follow-up.",
+      });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: "Invalid lead ID." });
+    }
+
+    const updates = {};
+
+    if (Object.prototype.hasOwnProperty.call(body, "priority")) {
+      const priority = body.priority;
+      if (priority === null || priority === undefined || priority === "" || priority === "none") {
+        updates.priority = null;
+      } else if (PRIORITIES.includes(String(priority).trim().toLowerCase())) {
+        updates.priority = String(priority).trim().toLowerCase();
+      } else {
+        return res.status(400).json({ success: false, message: "Invalid priority." });
+      }
+    }
+
+    if (Object.prototype.hasOwnProperty.call(body, "followUpAt")) {
+      const parsed = parseFollowUpAt(body.followUpAt);
+      if (parsed.error) {
+        return res.status(400).json({ success: false, message: parsed.error });
+      }
+      updates.followUpAt = parsed.date;
+    }
+
+    if (!Object.keys(updates).length) {
+      return res.status(400).json({ success: false, message: "Nothing to update." });
+    }
+
+    updates.lastActivityAt = new Date();
+
+    const lead = await populateLead(
+      Lead.findOneAndUpdate(
+        { _id: id, ...leadFilter(admin) },
+        { $set: updates },
+        { new: true, runValidators: true }
+      )
+    ).lean();
+
+    if (!lead) {
+      return res.status(404).json({ success: false, message: "Lead not found." });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Follow-up and priority updated.",
+      data: shapeLead(lead, admin),
+    });
+  } catch (error) {
+    console.error("Update lead plan error:", error);
+    return res.status(500).json({ success: false, message: "Unable to update follow-up and priority." });
   }
 };
 

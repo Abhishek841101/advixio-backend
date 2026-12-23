@@ -1,6 +1,7 @@
 import express from "express";
 import protect from "../middleware/authMiddleware.js";
-import adminMiddleware from "../middleware/adminMiddleware.js";
+import adminMiddleware, { requireAdminRole } from "../middleware/adminMiddleware.js";
+import { ROLE_SUPERADMIN } from "../constants/roles.js";
 
 import {
   createEnquiry,
@@ -20,12 +21,12 @@ const router = express.Router();
 /* Public enquiry submission */
 router.post("/", createEnquiry);
 
-/* Admin CRM endpoints */
-router.get("/admin/all", adminMiddleware, getAllEnquiriesForAdmin);
-router.get("/admin/:id", adminMiddleware, getAdminEnquiryById);
-router.patch("/admin/:id/status", adminMiddleware, updateEnquiryStatusByAdmin);
-router.patch("/admin/:id/assign", adminMiddleware, assignEnquiry);
-router.post("/admin/:id/notes", adminMiddleware, addAdminEnquiryNote);
+/* Admin CRM endpoints (superadmin only) */
+router.get("/admin/all", adminMiddleware, requireAdminRole(ROLE_SUPERADMIN), getAllEnquiriesForAdmin);
+router.get("/admin/:id", adminMiddleware, requireAdminRole(ROLE_SUPERADMIN), getAdminEnquiryById);
+router.patch("/admin/:id/status", adminMiddleware, requireAdminRole(ROLE_SUPERADMIN), updateEnquiryStatusByAdmin);
+router.patch("/admin/:id/assign", adminMiddleware, requireAdminRole(ROLE_SUPERADMIN), assignEnquiry);
+router.post("/admin/:id/notes", adminMiddleware, requireAdminRole(ROLE_SUPERADMIN), addAdminEnquiryNote);
 
 /* Supplier CRM endpoints */
 router.get("/my", protect, getMyEnquiries);

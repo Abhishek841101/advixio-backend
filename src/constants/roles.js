@@ -14,6 +14,9 @@ export const SUPERADMIN_ROLES = [ROLE_SUPERADMIN];
 // Supplier is read-only. Superadmin and salesperson can update status/notes.
 export const STATUS_EDITOR_ROLES = [ROLE_SUPERADMIN, ROLE_SALESPERSON];
 
+// Team management can never create or promote another superadmin.
+export const MANAGEABLE_ROLES = [ROLE_SUPPLIER, ROLE_SALESPERSON];
+
 // Only active salespeople can receive assigned leads.
 export const ASSIGNABLE_ROLES = [ROLE_SALESPERSON];
 

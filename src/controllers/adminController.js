@@ -5,6 +5,7 @@ import Admin from "../models/Admin.js";
 import User from "../models/User.js";
 import mongoose from "mongoose";
 import {
+  MANAGEABLE_ROLES,
   ROLE_SALESPERSON,
   ROLE_SUPERADMIN,
   ROLE_SUPPLIER,
@@ -206,6 +207,37 @@ export const changeAdminPassword = async (req, res) => {
       });
     }
 
+    // Marketplace suppliers change their password from the marketplace profile,
+    // but allow the same flow here so CRM password change never fails with "Admin not found".
+    if (req.admin?.isMarketplaceUser) {
+      const user = await User.findById(req.admin._id).select("+password");
+      if (!user) {
+        return res.status(404).json({
+          success: false,
+          message: "Account not found.",
+        });
+      }
+
+      const isPasswordCorrect = await bcrypt.compare(
+        currentPassword,
+        user.password
+      );
+      if (!isPasswordCorrect) {
+        return res.status(400).json({
+          success: false,
+          message: "Current password is incorrect.",
+        });
+      }
+
+      user.password = await bcrypt.hash(newPassword, 12);
+      await user.save();
+
+      return res.status(200).json({
+        success: true,
+        message: "Password changed successfully. Please login again.",
+      });
+    }
+
     const admin = await Admin.findById(req.admin._id).select("+password");
 
     if (!admin) {
@@ -280,6 +312,41 @@ export const listAdminUsers = async (req, res) => {
   }
 };
 
+// Lightweight employee list for lead filtering (does not expose team management).
+export const listEmployeeOptions = async (req, res) => {
+  try {
+    const role = req.admin?.role;
+    const isSuperadmin = role === ROLE_SUPERADMIN;
+    const isSupplier = role === ROLE_SUPPLIER;
+
+    if (!isSuperadmin && !isSupplier) {
+      return res.status(403).json({ success: false, message: "You do not have permission to view employees." });
+    }
+
+    const supplierId = req.admin?.supplier?._id || req.admin?.supplier || null;
+    if (isSupplier && !supplierId) {
+      return res.status(400).json({ success: false, message: "Supplier account is not linked to a supplier." });
+    }
+
+    const filter = {
+      role: ROLE_SALESPERSON,
+      isActive: true,
+      ...(isSupplier ? { supplier: supplierId } : {}),
+    };
+
+    const employees = await Admin.find(filter)
+      .select("name email role supplier isActive")
+      .populate("supplier", "name companyName")
+      .sort({ name: 1 })
+      .lean();
+
+    return res.status(200).json({ success: true, data: employees });
+  } catch (error) {
+    console.error("List employee options error:", error);
+    return res.status(500).json({ success: false, message: "Unable to load employees." });
+  }
+};
+
 export const createAdminUser = async (req, res) => {
   try {
     if (req.admin?.role !== ROLE_SUPERADMIN) {
@@ -297,11 +364,14 @@ export const createAdminUser = async (req, res) => {
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return res.status(400).json({ success: false, message: "Valid email is required." });
     }
-    if (password.length < 8) {
-      return res.status(400).json({ success: false, message: "Password must be at least 8 characters." });
+    if (password.length < 12) {
+      return res.status(400).json({ success: false, message: "Password must be at least 12 characters." });
     }
-    if (!STAFF_ROLES.includes(role)) {
-      return res.status(400).json({ success: false, message: "Invalid role." });
+    if (!MANAGEABLE_ROLES.includes(role)) {
+      return res.status(400).json({
+        success: false,
+        message: "Only supplier and salesperson roles can be created here. Superadmin is managed on the server.",
+      });
     }
 
     let supplierId = null;
@@ -377,11 +447,11 @@ export const updateAdminUser = async (req, res) => {
     if (typeof req.body?.name === "string") updates.name = req.body.name.trim();
 
     if (typeof req.body?.role === "string") {
-      if (!STAFF_ROLES.includes(req.body.role)) {
-        return res.status(400).json({ success: false, message: "Invalid role." });
-      }
-      if (String(req.admin._id) === String(id) && req.body.role !== ROLE_SUPERADMIN) {
-        return res.status(400).json({ success: false, message: "You cannot change your own superadmin role." });
+      if (!MANAGEABLE_ROLES.includes(req.body.role)) {
+        return res.status(400).json({
+          success: false,
+          message: "Only supplier and salesperson roles can be assigned here. Superadmin is managed on the server.",
+        });
       }
       updates.role = req.body.role;
     }
@@ -419,12 +489,21 @@ export const updateAdminUser = async (req, res) => {
       if (String(req.admin._id) === String(id) && req.body.isActive === false) {
         return res.status(400).json({ success: false, message: "You cannot deactivate your own account." });
       }
+      if (target.role === ROLE_SUPERADMIN && req.body.isActive === false) {
+        const activeSuperadmins = await Admin.countDocuments({
+          role: ROLE_SUPERADMIN,
+          isActive: true,
+        });
+        if (activeSuperadmins <= 1) {
+          return res.status(400).json({ success: false, message: "You cannot deactivate the only active superadmin." });
+        }
+      }
       updates.isActive = req.body.isActive;
     }
 
     if (typeof req.body?.password === "string" && req.body.password.trim()) {
-      if (req.body.password.trim().length < 8) {
-        return res.status(400).json({ success: false, message: "Password must be at least 8 characters." });
+      if (req.body.password.trim().length < 12) {
+        return res.status(400).json({ success: false, message: "Password must be at least 12 characters." });
       }
       updates.password = await bcrypt.hash(req.body.password.trim(), 12);
     }

@@ -18,6 +18,9 @@ import settingsRoutes from "./routes/settingsRoutes.js";
 
 const app = express();
 
+// Needed for secure cookies/rate-limits when running behind nginx/proxy.
+app.set("trust proxy", 1);
+
 app.use(helmet());
 
 // Response compression (gzip/deflate/br) before routes.
@@ -30,7 +33,8 @@ app.use(
   })
 );
 
-app.use(express.json());
+app.use(express.json({ limit: "2mb" }));
+app.use(express.urlencoded({ extended: true, limit: "2mb" }));
 
 app.use(morgan("dev"));
 
@@ -66,5 +70,27 @@ app.use("/api/blogs", blogRoutes);
 app.use("/api/enquiries", enquiryRoutes);
 app.use("/api/leads", leadRoutes);
 app.use("/api/settings", settingsRoutes);
+
+// Global error handler (keeps CORS headers on errors)
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+
+  const isPayloadTooLarge =
+    error?.type === "entity.too.large" || error?.status === 413;
+  const isFileTooLarge = error?.code === "LIMIT_FILE_SIZE";
+
+  if (isPayloadTooLarge || isFileTooLarge) {
+    return res.status(413).json({
+      success: false,
+      message: "Upload is too large. Maximum allowed size is 50MB.",
+    });
+  }
+
+  console.error("Unhandled API error:", error);
+  return res.status(500).json({
+    success: false,
+    message: "Internal server error.",
+  });
+});
 
 export default app;

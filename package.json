@@ -5,7 +5,9 @@
   "main": "src/server.js",
   "scripts": {
     "dev": "nodemon src/server.js",
-    "start": "node src/server.js"
+    "start": "node src/server.js",
+    "create-super-admin": "node src/scripts/createSuperAdmin.js",
+    "reset-super-admin-password": "node src/scripts/resetSuperAdminPassword.js"
   },
   "keywords": [
     "advixio",
@@ -22,6 +24,7 @@
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
+    "express-rate-limit": "^7.5.1",
     "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.12.2",

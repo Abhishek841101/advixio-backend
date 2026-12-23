@@ -1,6 +1,6 @@
 
 import mongoose from "mongoose";
-import { STAFF_ROLES } from "../constants/roles.js";
+import { ROLE_SALESPERSON, STAFF_ROLES } from "../constants/roles.js";
 
 const adminSchema = new mongoose.Schema(
   {
@@ -28,7 +28,7 @@ const adminSchema = new mongoose.Schema(
     role: {
       type: String,
       enum: STAFF_ROLES,
-      default: "superadmin",
+      default: ROLE_SALESPERSON,
       index: true,
     },
 
