@@ -100,6 +100,48 @@ const parseBudget = (value) => {
   return { amount };
 };
 
+const parseFlexibleBudget = (value) => {
+  const raw = String(value ?? "").trim();
+  if (!raw) return { amount: null };
+
+  const strict = parseBudget(raw);
+  if (!strict.error) return strict;
+
+  // Meta form answers are free text (e.g. "5-10 lakhs", "Below 2 crore").
+  // Use the lower bound with Indian unit shorthand when present; otherwise ignore.
+  const text = raw
+    .toLowerCase()
+    .replace(/₹/g, "")
+    .replace(/,/g, "")
+    .replace(/\s+/g, " ");
+
+  const first = text.match(/(\d+(?:\.\d+)?)\s*(crores?|crs?|lakhs?|lacs?|lac|lakh|k)?/);
+  if (!first) return { amount: null };
+
+  const amount = Number(first[1]);
+  if (!Number.isFinite(amount) || amount < 0) return { amount: null };
+
+  let unit = first[2] || "";
+  if (!unit) {
+    const unitMatch = text.match(
+      /\d+(?:\.\d+)?\s*(crores?|crs?|lakhs?|lacs?|lac|lakh|k)/
+    );
+    unit = unitMatch?.[1] || "";
+  }
+
+  let multiplier = 1;
+  if (/^cr/.test(unit)) multiplier = 10000000;
+  else if (/^(la|l)/.test(unit)) multiplier = 100000;
+  else if (unit === "k") multiplier = 1000;
+
+  const result = amount * multiplier;
+  if (!Number.isFinite(result) || result < 0 || result > 1e15) {
+    return { amount: null };
+  }
+
+  return { amount: Math.round(result * 100) / 100 };
+};
+
 const normalizeHeader = (value) =>
   String(value || "")
     .toLowerCase()
@@ -920,6 +962,24 @@ export const bulkUploadLeads = async (req, res) => {
       });
     }
 
+    const metaHeaders = new Set([
+      "createdtime",
+      "campaignname",
+      "adid",
+      "adsetname",
+      "adname",
+      "formid",
+      "formname",
+      "firstname",
+      "lastname",
+      "phonenumber",
+      "whichequipmentareyouinterestedin",
+      "whatisyourapproximateprojectbudget",
+    ]);
+    const isMetaExport = Object.keys(rows[0] || {}).some((key) =>
+      metaHeaders.has(normalizeHeader(key))
+    );
+
     const parsed = [];
     const errors = [];
     const seen = new Set();
@@ -930,12 +990,18 @@ export const bulkUploadLeads = async (req, res) => {
         normalized[normalizeHeader(key)] = value;
       });
 
+      const metaName = [normalized.firstname, normalized.lastname]
+        .map((part) => String(part || "").trim())
+        .filter(Boolean)
+        .join(" ");
+
       const buyerName = String(
         normalized.buyername ||
           normalized.buyer ||
           normalized.name ||
           normalized.fullname ||
           normalized.customername ||
+          metaName ||
           ""
       ).trim();
 
@@ -969,13 +1035,20 @@ export const bulkUploadLeads = async (req, res) => {
           normalized.itemname ||
           normalized.item ||
           normalized.servicename ||
+          normalized.whichequipmentareyouinterestedin ||
           ""
       )
         .trim()
         .slice(0, 150);
 
-      const budgetValue = String(normalized.budget || "").trim();
-      const parsedBudget = parseBudget(budgetValue);
+      const budgetValue = String(
+        normalized.budget ||
+          normalized.whatisyourapproximateprojectbudget ||
+          ""
+      ).trim();
+      const parsedBudget = isMetaExport
+        ? parseFlexibleBudget(budgetValue)
+        : parseBudget(budgetValue);
       const phoneKey = normalizePhoneKey(buyerPhone);
       const excelRow = index + 2;
 
