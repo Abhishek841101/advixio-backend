@@ -227,9 +227,14 @@ export const getProfile = async (req, res) => {
       });
     }
 
+    const hasProducts = await Product.exists({ seller: user._id });
+
     return res.status(200).json({
       success: true,
-      data: user,
+      data: {
+        ...user.toObject(),
+        crmAccess: Boolean(hasProducts),
+      },
     });
   } catch (error) {
     console.error("Get profile error:", error);
