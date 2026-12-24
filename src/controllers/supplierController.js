@@ -78,7 +78,7 @@ export const getSupplierProfile = async (req, res) => {
       _id: { $in: sellerIds },
       isActive: true,
     })
-      .select("_id name companyName city state profileImage createdAt")
+      .select("_id name companyName city state profileImage")
       .sort({ _id: 1 })
       .lean();
 
@@ -129,7 +129,6 @@ export const getSupplierProfile = async (req, res) => {
           companyName: supplier.companyName || "",
           city: supplier.city || "",
           state: supplier.state || "",
-          createdAt: supplier.createdAt,
           slug: supplier.slug,
           profileImage: supplier.profileImage || "",
         },
@@ -186,7 +185,7 @@ export const getSuppliers = async (req, res) => {
       },
       isActive: true,
     })
-      .select("_id name companyName city state profileImage createdAt")
+      .select("_id name companyName city state profileImage")
       .sort({ _id: 1 })
       .lean();
 
@@ -207,7 +206,6 @@ export const getSuppliers = async (req, res) => {
       companyName: supplier.companyName || "",
       city: supplier.city || "",
       state: supplier.state || "",
-      createdAt: supplier.createdAt,
       slug: supplier.slug,
       profileImage: supplier.profileImage || "",
       productCount: countMap.get(String(supplier._id)) || 0,
