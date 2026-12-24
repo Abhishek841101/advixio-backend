@@ -6,6 +6,18 @@ import cloudinary from "../config/cloudinary.js";
 
 
 
+const isValidMobileNumber = (value) => {
+  if (typeof value !== "string") return false;
+
+  const trimmed = value.trim();
+
+  if (!/^[0-9+\-\s()]{10,20}$/.test(trimmed)) return false;
+
+  const digits = trimmed.replace(/\D/g, "");
+
+  return digits.length >= 10 && digits.length <= 15;
+};
+
 const uploadProfileImage = (buffer) => {
   return new Promise((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream(
@@ -39,10 +51,17 @@ export const register = async (req, res) => {
     } = req.body;
 
     // Required fields
-    if (!name || !email || !password) {
+    if (!name || !email || !password || !phone?.trim()) {
       return res.status(400).json({
         success: false,
-        message: "Name, email and password are required",
+        message: "Name, email, mobile number and password are required",
+      });
+    }
+
+    if (!isValidMobileNumber(phone)) {
+      return res.status(400).json({
+        success: false,
+        message: "Please enter a valid mobile number",
       });
     }
 
@@ -312,13 +331,10 @@ export const updateProfile = async (req, res) => {
     // =====================================
 
     if (updates.phone !== undefined) {
-      if (
-        updates.phone &&
-        !/^[0-9+\-\s()]{7,20}$/.test(updates.phone)
-      ) {
+      if (!isValidMobileNumber(updates.phone)) {
         return res.status(400).json({
           success: false,
-          message: "Please enter a valid phone number",
+          message: "Please enter a valid mobile number",
         });
       }
 
