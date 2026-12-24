@@ -78,7 +78,7 @@ export const getSupplierProfile = async (req, res) => {
       _id: { $in: sellerIds },
       isActive: true,
     })
-      .select("_id name companyName email phone city state profileImage createdAt")
+      .select("_id name companyName city state profileImage createdAt")
       .sort({ _id: 1 })
       .lean();
 
@@ -127,8 +127,6 @@ export const getSupplierProfile = async (req, res) => {
           _id: String(supplier._id),
           name: supplier.name || "",
           companyName: supplier.companyName || "",
-          email: supplier.email || "",
-          phone: supplier.phone || "",
           city: supplier.city || "",
           state: supplier.state || "",
           createdAt: supplier.createdAt,
@@ -188,7 +186,7 @@ export const getSuppliers = async (req, res) => {
       },
       isActive: true,
     })
-      .select("_id name companyName email phone city state profileImage createdAt")
+      .select("_id name companyName city state profileImage createdAt")
       .sort({ _id: 1 })
       .lean();
 
