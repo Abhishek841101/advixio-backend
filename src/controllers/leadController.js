@@ -398,7 +398,17 @@ export const getAllLeadsForAdmin = async (req, res) => {
 
     const statsFilter = { ...leadFilter(admin) };
 
-    const [leads, filteredTotal, total, newCount, interestCount, paymentDoneCount] = await Promise.all([
+    const [
+      leads,
+      filteredTotal,
+      total,
+      newCount,
+      cnrCount,
+      callbackCount,
+      detailsSharedCount,
+      officeVisitCount,
+      paymentDoneCount,
+    ] = await Promise.all([
       populateLead(Lead.find(filter))
         .sort({ lastActivityAt: -1, createdAt: -1, _id: -1 })
         .skip((page - 1) * limit)
@@ -408,7 +418,10 @@ export const getAllLeadsForAdmin = async (req, res) => {
       Lead.countDocuments(filter),
       Lead.countDocuments(statsFilter),
       Lead.countDocuments({ ...statsFilter, status: "new" }),
-      Lead.countDocuments({ ...statsFilter, status: "interest" }),
+      Lead.countDocuments({ ...statsFilter, status: { $in: ["cnr_1", "cnr_2", "cnr_3"] } }),
+      Lead.countDocuments({ ...statsFilter, followUpAt: { $ne: null } }),
+      Lead.countDocuments({ ...statsFilter, status: "details_shared" }),
+      Lead.countDocuments({ ...statsFilter, status: "office_visit" }),
       Lead.countDocuments({ ...statsFilter, status: "payment_done" }),
     ]);
 
@@ -419,7 +432,15 @@ export const getAllLeadsForAdmin = async (req, res) => {
       message: "Leads fetched successfully.",
       count: leads.length,
       data: leads.map((lead) => shapeLead(lead, admin)),
-      stats: { total, new: newCount, interest: interestCount, paymentDone: paymentDoneCount },
+      stats: {
+        total,
+        new: newCount,
+        cnr: cnrCount,
+        callback: callbackCount,
+        detailsShared: detailsSharedCount,
+        officeVisit: officeVisitCount,
+        paymentDone: paymentDoneCount,
+      },
       pagination: {
         total: filteredTotal,
         page,
