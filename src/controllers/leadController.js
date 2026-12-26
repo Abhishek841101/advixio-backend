@@ -78,10 +78,25 @@ const shapeLead = (lead, admin) => {
 };
 
 const normalizePhoneKey = (value) => {
-  const digits = String(value || "").replace(/\D/g, "");
+  const cleaned = String(value || "")
+    .trim()
+    .replace(/^p:/i, "");
+  const digits = cleaned.replace(/\D/g, "");
   if (digits.length === 12 && digits.startsWith("91")) return digits.slice(2);
   return digits;
 };
+
+const cleanBuyerPhone = (value) => {
+  const key = normalizePhoneKey(value);
+  return key || String(value || "").replace(/^p:/i, "").trim();
+};
+
+const cleanImportText = (value, maxLength) =>
+  String(value || "")
+    .replace(/_/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLength);
 
 const parseBudget = (value) => {
   const raw = String(value ?? "").trim();
@@ -107,27 +122,28 @@ const parseFlexibleBudget = (value) => {
   const strict = parseBudget(raw);
   if (!strict.error) return strict;
 
-  // Meta form answers are free text (e.g. "5-10 lakhs", "Below 2 crore").
+  // Meta form answers are free text (e.g. "₹1–3_lakhs__", "Below 2 crore").
   // Use the lower bound with Indian unit shorthand when present; otherwise ignore.
   const text = raw
     .toLowerCase()
     .replace(/₹/g, "")
     .replace(/,/g, "")
-    .replace(/\s+/g, " ");
+    .replace(/[_]+/g, " ")
+    .replace(/[–—−]/g, "-")
+    .replace(/\bto\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 
-  const first = text.match(/(\d+(?:\.\d+)?)\s*(crores?|crs?|lakhs?|lacs?|lac|lakh|k)?/);
+  const first = text.match(/(\d+(?:\.\d+)?)/);
   if (!first) return { amount: null };
 
   const amount = Number(first[1]);
   if (!Number.isFinite(amount) || amount < 0) return { amount: null };
 
-  let unit = first[2] || "";
-  if (!unit) {
-    const unitMatch = text.match(
-      /\d+(?:\.\d+)?\s*(crores?|crs?|lakhs?|lacs?|lac|lakh|k)/
-    );
-    unit = unitMatch?.[1] || "";
-  }
+  const unitMatch = text.match(
+    /\d+(?:\.\d+)?\s*(crores?|crs?|lakhs?|lacs?|lac|lakh|k)\b/
+  ) || text.match(/\b(crores?|crs?|lakhs?|lacs?|lac|lakh|k)\b/);
+  const unit = unitMatch?.[1] || "";
 
   let multiplier = 1;
   if (/^cr/.test(unit)) multiplier = 10000000;
@@ -1016,17 +1032,18 @@ export const bulkUploadLeads = async (req, res) => {
         .filter(Boolean)
         .join(" ");
 
-      const buyerName = String(
+      const buyerName = cleanImportText(
         normalized.buyername ||
           normalized.buyer ||
           normalized.name ||
           normalized.fullname ||
           normalized.customername ||
           metaName ||
-          ""
-      ).trim();
+          "",
+        100
+      );
 
-      const buyerPhone = String(
+      const buyerPhone = cleanBuyerPhone(
         normalized.buyerphone ||
           normalized.buyermobile ||
           normalized.phone ||
@@ -1038,29 +1055,27 @@ export const bulkUploadLeads = async (req, res) => {
           normalized.whatsappnumber ||
           normalized.whatsapp ||
           ""
-      ).trim();
+      );
 
-      const city = String(
+      const city = cleanImportText(
         normalized.city ||
           normalized.cityname ||
           normalized.location ||
           normalized.town ||
-          ""
-      )
-        .trim()
-        .slice(0, 100);
+          "",
+        100
+      );
 
-      const productName = String(
+      const productName = cleanImportText(
         normalized.productname ||
           normalized.product ||
           normalized.itemname ||
           normalized.item ||
           normalized.servicename ||
           normalized.whichequipmentareyouinterestedin ||
-          ""
-      )
-        .trim()
-        .slice(0, 150);
+          "",
+        150
+      );
 
       const budgetValue = String(
         normalized.budget ||
@@ -1128,7 +1143,9 @@ export const bulkUploadLeads = async (req, res) => {
       });
     }
 
-    const existingLeads = await Lead.find({}).select("buyerPhone phoneKey").lean();
+    const existingLeads = await Lead.find({ supplier: supplierDoc._id })
+      .select("buyerPhone phoneKey")
+      .lean();
     const existingKeys = new Set();
 
     existingLeads.forEach((lead) => {

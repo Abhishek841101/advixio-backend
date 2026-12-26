@@ -45,6 +45,7 @@ router.put(
   "/change-password",
   adminPasswordChangeLimiter,
   adminMiddleware,
+  requireAdminRole(ROLE_SUPERADMIN),
   changeAdminPassword
 );
 
