@@ -26,9 +26,27 @@ app.use(helmet());
 // Response compression (gzip/deflate/br) before routes.
 app.use(compression());
 
+// Only the configured frontend origin(s) may call the API with credentials.
+// CLIENT_URL accepts a comma-separated list; localhost defaults cover local dev.
+const allowedOrigins = new Set(
+  (
+    process.env.CLIENT_URL ||
+    "http://localhost:3000,http://localhost:3100,http://127.0.0.1:3000"
+  )
+    .split(",")
+    .map((origin) => origin.trim().replace(/\/+$/, ""))
+    .filter(Boolean)
+);
+
 app.use(
   cors({
-    origin: true,
+    origin(origin, callback) {
+      // Same-origin/proxy and server-to-server requests send no Origin header.
+      if (!origin || allowedOrigins.has(origin.replace(/\/+$/, ""))) {
+        return callback(null, true);
+      }
+      return callback(null, false);
+    },
     credentials: true,
   })
 );
