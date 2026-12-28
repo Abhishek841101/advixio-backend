@@ -14,6 +14,7 @@ import blogRoutes from "./routes/blogRoutes.js";
 import supplierRoutes from "./routes/supplierRoutes.js";
 import enquiryRoutes from "./routes/enquiryRoutes.js";
 import leadRoutes from "./routes/leadRoutes.js";
+import notificationRoutes from "./routes/notificationRoutes.js";
 import settingsRoutes from "./routes/settingsRoutes.js";
 
 const app = express();
@@ -87,6 +88,7 @@ app.use("/api/suppliers", supplierRoutes);
 app.use("/api/blogs", blogRoutes);
 app.use("/api/enquiries", enquiryRoutes);
 app.use("/api/leads", leadRoutes);
+app.use("/api/notifications", notificationRoutes);
 app.use("/api/settings", settingsRoutes);
 
 // Global error handler (keeps CORS headers on errors)

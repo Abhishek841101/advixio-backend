@@ -13,6 +13,7 @@ import {
   STATUS_EDITOR_ROLES,
   SUPERADMIN_ROLES,
 } from "../constants/roles.js";
+import { notifyBulkLeads, notifyLeadActivity } from "../utils/notify.js";
 
 const gunzipBuffer = promisify(zlib.gunzip);
 
@@ -338,6 +339,8 @@ export const createLead = async (req, res) => {
 
     const populated = await populateLead(Lead.findById(lead._id)).lean();
 
+    await notifyLeadActivity({ event: "lead_created", lead: populated, actor: admin });
+
     return res.status(201).json({
       success: true,
       message: "Lead created successfully.",
@@ -543,6 +546,8 @@ export const updateLeadStatus = async (req, res) => {
       return res.status(404).json({ success: false, message: "Lead not found." });
     }
 
+    await notifyLeadActivity({ event: "lead_status", lead, actor: admin, status });
+
     return res.status(200).json({
       success: true,
       message: "Lead status updated.",
@@ -597,6 +602,8 @@ export const assignLead = async (req, res) => {
         { new: true }
       )
     ).lean();
+
+    await notifyLeadActivity({ event: "lead_assigned", lead, actor: admin });
 
     return res.status(200).json({
       success: true,
@@ -655,6 +662,8 @@ export const addLeadNote = async (req, res) => {
     if (!lead) {
       return res.status(404).json({ success: false, message: "Lead not found." });
     }
+
+    await notifyLeadActivity({ event: "lead_note", lead, actor: admin, note: message });
 
     return res.status(201).json({
       success: true,
@@ -793,6 +802,8 @@ export const updateLead = async (req, res) => {
       Lead.findByIdAndUpdate(id, { $set: updates }, { new: true, runValidators: true })
     ).lean();
 
+    await notifyLeadActivity({ event: "lead_updated", lead, actor: admin });
+
     return res.status(200).json({
       success: true,
       message: "Lead updated successfully.",
@@ -894,6 +905,8 @@ export const updateLeadPlan = async (req, res) => {
     if (!lead) {
       return res.status(404).json({ success: false, message: "Lead not found." });
     }
+
+    await notifyLeadActivity({ event: "lead_updated", lead, actor: admin });
 
     return res.status(200).json({
       success: true,
@@ -1178,6 +1191,8 @@ export const bulkUploadLeads = async (req, res) => {
         (doc) => String(doc.assignedTo) === String(person._id)
       ).length,
     }));
+
+    await notifyBulkLeads({ distribution, supplierDoc, actor: admin });
 
     return res.status(200).json({
       success: true,
